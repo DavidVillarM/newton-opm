@@ -756,6 +756,7 @@ class NC_Rest_Examenes {
     $wpdb->delete($t_sh, ['examen_id' => $id], ['%d']);
     $wpdb->delete($t_ei, ['examen_id' => $id], ['%d']);
     $wpdb->delete($t_ea, ['examen_id' => $id], ['%d']);
+    $wpdb->delete($wpdb->prefix . 'conducta_examen_resultados', ['examen_id' => $id], ['%d']);
     $wpdb->delete($t_ep, ['examen_id' => $id], ['%d']);
     $wpdb->delete($t_et, ['examen_id' => $id], ['%d']);
     $wpdb->delete($t_em, ['examen_id' => $id], ['%d']);

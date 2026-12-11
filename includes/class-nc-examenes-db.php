@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) exit;
 class NC_Examenes_DB {
 
   public static function schema_version(): string {
-    return '1.0.0';
+    return '1.1.0';
   }
 
   public static function maybe_upgrade(): void {
@@ -49,7 +49,12 @@ class NC_Examenes_DB {
       creado_por BIGINT UNSIGNED NOT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       activo TINYINT(1) NOT NULL DEFAULT 1,
+      origen VARCHAR(20) NULL DEFAULT NULL,
+      origen_id VARCHAR(64) NULL DEFAULT NULL,
+      publicado_at DATETIME NULL DEFAULT NULL,
+      publicado_por BIGINT UNSIGNED NULL DEFAULT NULL,
       PRIMARY KEY (id),
+      UNIQUE KEY origen_ref (origen, origen_id),
       KEY tipo (tipo),
       KEY curso_id (curso_id),
       KEY fecha (fecha),
@@ -120,6 +125,9 @@ class NC_Examenes_DB {
       opcion_d TEXT NULL,
       respuesta_correcta VARCHAR(20) NOT NULL DEFAULT 'A',
       puntos_item DECIMAL(6,2) NOT NULL DEFAULT 1.00,
+      anulado TINYINT(1) NOT NULL DEFAULT 0,
+      tema VARCHAR(255) NULL DEFAULT NULL,
+      stats LONGTEXT NULL,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       UNIQUE KEY examen_orden (examen_id, orden_canonico),
@@ -179,6 +187,23 @@ class NC_Examenes_DB {
       KEY alumno_id (alumno_id),
       KEY puntaje_id (puntaje_id),
       KEY created_at (created_at)
+    ) $charset;";
+    dbDelta($sql);
+
+    // Resultado total por alumno (publicado desde nw-sys): total y puesto tal como los calculó nw-sys.
+    $t_eres = $wpdb->prefix . 'conducta_examen_resultados';
+    $sql = "CREATE TABLE $t_eres (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      examen_id BIGINT UNSIGNED NOT NULL,
+      alumno_id BIGINT UNSIGNED NOT NULL,
+      aula_id BIGINT UNSIGNED NULL DEFAULT NULL,
+      total DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+      puesto INT UNSIGNED NULL DEFAULT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY examen_alumno (examen_id, alumno_id),
+      KEY examen_id (examen_id),
+      KEY alumno_id (alumno_id)
     ) $charset;";
     dbDelta($sql);
 

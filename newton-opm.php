@@ -22,6 +22,7 @@ require_once NC_PATH . 'includes/class-nc-rest.php';
 require_once NC_PATH . 'includes/class-nc-simulacro-import.php';
 require_once NC_PATH . 'includes/class-nc-rest-asistencia.php';
 require_once NC_PATH . 'includes/class-nc-rest-examenes.php';
+require_once NC_PATH . 'includes/class-nc-rest-publicar.php';
 require_once NC_PATH . 'includes/class-nc-shortcode.php';
 
 register_activation_hook(__FILE__, function () {
