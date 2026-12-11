@@ -27,18 +27,21 @@ class NC_Shortcode {
       $state_js = NC_URL . 'assets/dist/nc-app-state.js';
       $asistencia_js = NC_URL . 'assets/dist/asistencia.js';
       $examenes_js = NC_URL . 'assets/dist/examenes.js';
+      $resultados_js = NC_URL . 'assets/dist/resultados.js';
 
       $js_path  = NC_PATH . 'assets/dist/app.js';
       $css_path = NC_PATH . 'assets/dist/app.css';
       $state_js_path = NC_PATH . 'assets/dist/nc-app-state.js';
       $asistencia_js_path = NC_PATH . 'assets/dist/asistencia.js';
       $examenes_js_path = NC_PATH . 'assets/dist/examenes.js';
+      $resultados_js_path = NC_PATH . 'assets/dist/resultados.js';
 
       $js_ver  = file_exists($js_path) ? filemtime($js_path) : NC_VERSION;
       $css_ver = file_exists($css_path) ? filemtime($css_path) : NC_VERSION;
       $state_ver = file_exists($state_js_path) ? filemtime($state_js_path) : NC_VERSION;
       $asistencia_ver = file_exists($asistencia_js_path) ? filemtime($asistencia_js_path) : NC_VERSION;
       $examenes_ver = file_exists($examenes_js_path) ? filemtime($examenes_js_path) : NC_VERSION;
+      $resultados_ver = file_exists($resultados_js_path) ? filemtime($resultados_js_path) : NC_VERSION;
 
       wp_enqueue_style('nc-app', $css, [], $css_ver);
       wp_enqueue_script('heic2any', 'https://unpkg.com/heic2any@0.0.4/dist/heic2any.min.js', [], '0.0.4', true);
@@ -46,6 +49,7 @@ class NC_Shortcode {
       wp_enqueue_script('nc-app', $js, ['heic2any', 'nc-app-state'], $js_ver, true);
       wp_enqueue_script('nc-asistencia', $asistencia_js, ['nc-app'], $asistencia_ver, true);
       wp_enqueue_script('nc-examenes', $examenes_js, ['nc-app'], $examenes_ver, true);
+      wp_enqueue_script('nc-resultados', $resultados_js, ['nc-app'], $resultados_ver, true);
       // Cropper.js para recorte de imágenes
       //wp_enqueue_style('cropperjs', 'https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.1/cropper.min.css', [], '1.6.1');
       //wp_enqueue_script('cropperjs', 'https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.1/cropper.min.js', [], '1.6.1', true);
