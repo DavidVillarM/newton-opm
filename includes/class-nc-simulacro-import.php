@@ -2,7 +2,7 @@
 if (!defined('ABSPATH')) exit;
 
 /**
- * Importa listas de simulacro desde un Excel con varias aulas lado a lado.
+ * Importa listas de simulacro desde Excel (.xlsx/.xls/.xlsm) o CSV.
  * Cada celda "AULA K" (u otra aula física) abre una lista; debajo van los nombres.
  */
 class NC_Simulacro_Import {
@@ -10,64 +10,76 @@ class NC_Simulacro_Import {
   public static function preview(WP_REST_Request $req) {
     $files = $req->get_file_params();
     if (empty($files['excel']) || !empty($files['excel']['error'])) {
-      return new WP_Error('nc_error', 'No se recibió el archivo Excel.', ['status' => 400]);
+      return new WP_Error('nc_error', 'No se recibió el archivo (Excel o CSV).', ['status' => 400]);
     }
     $file = $files['excel'];
     $ext = strtolower(pathinfo((string) ($file['name'] ?? ''), PATHINFO_EXTENSION));
-    if (!in_array($ext, ['xlsx', 'xls', 'xlsm'], true)) {
-      return new WP_Error('nc_error', 'El archivo tiene que ser Excel (.xlsx, .xls).', ['status' => 400]);
+    if (!in_array($ext, ['xlsx', 'xls', 'xlsm', 'csv'], true)) {
+      return new WP_Error('nc_error', 'El archivo tiene que ser Excel (.xlsx, .xls) o CSV (.csv).', ['status' => 400]);
     }
     $path = (string) ($file['tmp_name'] ?? '');
     if ($path === '' || !is_readable($path)) {
       return new WP_Error('nc_error', 'No se pudo leer el archivo subido.', ['status' => 400]);
     }
 
-    $autoload = defined('NC_PATH') ? NC_PATH . 'vendor/autoload.php' : '';
-    if ($autoload !== '' && is_file($autoload)) {
-      require_once $autoload;
-    }
-    if (!class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)) {
-      return new WP_Error('nc_error', 'Falta PhpSpreadsheet para leer Excel. Ejecutá composer install en el plugin.', ['status' => 503]);
-    }
-
     @ini_set('memory_limit', '512M');
     @set_time_limit(120);
 
-    try {
-      $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($path);
-      if (method_exists($reader, 'setReadDataOnly')) {
-        $reader->setReadDataOnly(true);
-      }
-      if (method_exists($reader, 'setReadEmptyCells')) {
-        $reader->setReadEmptyCells(false);
-      }
-      $spreadsheet = $reader->load($path);
-    } catch (Throwable $e) {
-      return new WP_Error('nc_error', 'No se pudo abrir el Excel. Comprobá que el archivo no esté dañado.', ['status' => 400]);
-    }
-
     $parsed = [];
-    $sheets = [];
-    $active = $spreadsheet->getActiveSheet();
-    if ($active) $sheets[] = $active;
-    foreach ($spreadsheet->getAllSheets() as $sheet) {
-      if ($active && $sheet === $active) continue;
-      $sheets[] = $sheet;
-    }
-    foreach ($sheets as $sheet) {
-      $rows = $sheet->toArray(null, true, true, false);
-      if (!is_array($rows) || !$rows) continue;
-      if (count($rows) > 2500) $rows = array_slice($rows, 0, 2500);
+    if ($ext === 'csv') {
+      $rows = self::read_csv_grid($path);
+      if (!$rows) {
+        return new WP_Error('nc_error', 'El CSV está vacío o no se pudo leer.', ['status' => 400]);
+      }
       $lists = self::parse_grid($rows);
       foreach ($lists as $list) {
-        $list['hoja'] = (string) $sheet->getTitle();
+        $list['hoja'] = 'CSV';
         $parsed[] = $list;
       }
-      // En el formato típico todas las aulas están en la primera hoja.
-      if ($parsed) break;
+    } else {
+      $autoload = defined('NC_PATH') ? NC_PATH . 'vendor/autoload.php' : '';
+      if ($autoload !== '' && is_file($autoload)) {
+        require_once $autoload;
+      }
+      if (!class_exists(\PhpOffice\PhpSpreadsheet\IOFactory::class)) {
+        return new WP_Error('nc_error', 'Falta PhpSpreadsheet para leer Excel. Ejecutá composer install en el plugin.', ['status' => 503]);
+      }
+
+      try {
+        $reader = \PhpOffice\PhpSpreadsheet\IOFactory::createReaderForFile($path);
+        if (method_exists($reader, 'setReadDataOnly')) {
+          $reader->setReadDataOnly(true);
+        }
+        if (method_exists($reader, 'setReadEmptyCells')) {
+          $reader->setReadEmptyCells(false);
+        }
+        $spreadsheet = $reader->load($path);
+      } catch (Throwable $e) {
+        return new WP_Error('nc_error', 'No se pudo abrir el Excel. Comprobá que el archivo no esté dañado.', ['status' => 400]);
+      }
+
+      $sheets = [];
+      $active = $spreadsheet->getActiveSheet();
+      if ($active) $sheets[] = $active;
+      foreach ($spreadsheet->getAllSheets() as $sheet) {
+        if ($active && $sheet === $active) continue;
+        $sheets[] = $sheet;
+      }
+      foreach ($sheets as $sheet) {
+        $rows = $sheet->toArray(null, true, true, false);
+        if (!is_array($rows) || !$rows) continue;
+        if (count($rows) > 2500) $rows = array_slice($rows, 0, 2500);
+        $lists = self::parse_grid($rows);
+        foreach ($lists as $list) {
+          $list['hoja'] = (string) $sheet->getTitle();
+          $parsed[] = $list;
+        }
+        // En el formato típico todas las aulas están en la primera hoja.
+        if ($parsed) break;
+      }
+      $spreadsheet->disconnectWorksheets();
+      unset($spreadsheet);
     }
-    $spreadsheet->disconnectWorksheets();
-    unset($spreadsheet);
 
     if (!$parsed) {
       return new WP_Error('nc_error', 'No encontré listas. Cada aula tiene que estar en una celda que diga AULA y el código, por ejemplo AULA K, y los estudiantes debajo.', ['status' => 400]);
@@ -112,6 +124,67 @@ class NC_Simulacro_Import {
     }
 
     return ['listas' => $out];
+  }
+
+  /**
+   * Lee un CSV a grilla (mismo formato que Excel: columnas AULA K / AULA L lado a lado).
+   * Detecta ; o , como separador y tolera UTF-8 con BOM.
+   *
+   * @return array<int, array<int, string>>
+   */
+  private static function read_csv_grid(string $path): array {
+    $raw = @file_get_contents($path);
+    if ($raw === false || $raw === '') return [];
+
+    // Quitar BOM UTF-8 / UTF-16 LE/BE simples.
+    if (strncmp($raw, "\xEF\xBB\xBF", 3) === 0) {
+      $raw = substr($raw, 3);
+    } elseif (strncmp($raw, "\xFF\xFE", 2) === 0 || strncmp($raw, "\xFE\xFF", 2) === 0) {
+      $converted = @mb_convert_encoding($raw, 'UTF-8', 'UTF-16');
+      if (is_string($converted) && $converted !== '') $raw = $converted;
+    }
+
+    // Normalizar saltos de línea.
+    $raw = str_replace(["\r\n", "\r"], "\n", $raw);
+    $sample = substr($raw, 0, 8192);
+    $comma = substr_count($sample, ',');
+    $semi = substr_count($sample, ';');
+    $tab = substr_count($sample, "\t");
+    $delimiter = ',';
+    if ($semi > $comma && $semi >= $tab) $delimiter = ';';
+    elseif ($tab > $comma && $tab > $semi) $delimiter = "\t";
+
+    $tmp = @tempnam(sys_get_temp_dir(), 'nc_csv_');
+    if ($tmp === false) return [];
+    if (@file_put_contents($tmp, $raw) === false) {
+      @unlink($tmp);
+      return [];
+    }
+
+    $fh = @fopen($tmp, 'rb');
+    if (!$fh) {
+      @unlink($tmp);
+      return [];
+    }
+
+    $rows = [];
+    while (($cols = fgetcsv($fh, 0, $delimiter)) !== false) {
+      if (!is_array($cols)) continue;
+      // fila totalmente vacía
+      $has = false;
+      foreach ($cols as $c) {
+        if (trim((string) $c) !== '') { $has = true; break; }
+      }
+      if (!$has && !$rows) continue;
+      $rows[] = array_map(static function ($v) {
+        return is_string($v) ? $v : (string) $v;
+      }, $cols);
+      if (count($rows) >= 2500) break;
+    }
+    fclose($fh);
+    @unlink($tmp);
+
+    return $rows;
   }
 
   /** @param array<int, array<int, mixed>> $rows */

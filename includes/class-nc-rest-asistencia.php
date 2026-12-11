@@ -140,6 +140,45 @@ class NC_Rest_Asistencia {
     return $n > 0 ? $n : null;
   }
 
+  /**
+   * Lee una lista de IDs positivos desde query (CSV, array o valor único).
+   * Si $plural_key está vacío, también acepta el singular legacy $singular_key.
+   *
+   * @return int[]
+   */
+  private static function int_ids_param(WP_REST_Request $req, string $plural_key, string $singular_key = ''): array {
+    $raw = $req->get_param($plural_key);
+    if ($raw === null || $raw === '') {
+      $q = $req->get_query_params();
+      $raw = $q[$plural_key] ?? null;
+    }
+    if (($raw === null || $raw === '') && isset($_GET[$plural_key])) {
+      $raw = $_GET[$plural_key];
+    }
+    if (($raw === null || $raw === '') && $singular_key !== '') {
+      $one = self::int_or_null($req->get_param($singular_key));
+      if ($one === null) {
+        $q = $req->get_query_params();
+        $one = self::int_or_null($q[$singular_key] ?? null);
+      }
+      if ($one === null && isset($_GET[$singular_key])) {
+        $one = self::int_or_null($_GET[$singular_key]);
+      }
+      return $one ? [$one] : [];
+    }
+    if (is_array($raw)) {
+      $parts = $raw;
+    } else {
+      $parts = preg_split('/\s*,\s*/', (string) $raw) ?: [];
+    }
+    $ids = [];
+    foreach ($parts as $p) {
+      $n = is_numeric($p) ? (int) $p : 0;
+      if ($n > 0) $ids[] = $n;
+    }
+    return array_values(array_unique($ids));
+  }
+
   private static function norm_str($v): string {
     return trim(sanitize_text_field((string)($v ?? '')));
   }
@@ -182,6 +221,44 @@ class NC_Rest_Asistencia {
       $column
     ))) > 0;
     return $cache[$column];
+  }
+
+  private static function asistencia_items_has_column(string $column): bool {
+    global $wpdb;
+    static $cache = [];
+    $t = $wpdb->prefix . 'conducta_asistencia_items';
+    if (isset($cache[$column])) {
+      return $cache[$column];
+    }
+    $cache[$column] = ((int) $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = %s",
+      $t,
+      $column
+    ))) > 0;
+    return $cache[$column];
+  }
+
+  /** Hora actual en America/Asuncion (HH:MM:SS). */
+  private static function now_paraguay_time(): string {
+    return (new DateTimeImmutable('now', new DateTimeZone('America/Asuncion')))->format('H:i:s');
+  }
+
+  /** Normaliza HH:MM o HH:MM:SS; null si vacío/inválido. */
+  private static function normalize_hora_registro($value): ?string {
+    $s = trim((string) ($value ?? ''));
+    if ($s === '') {
+      return null;
+    }
+    if (!preg_match('/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/', $s, $m)) {
+      return null;
+    }
+    $h = (int) $m[1];
+    $min = (int) $m[2];
+    $sec = isset($m[3]) ? (int) $m[3] : 0;
+    if ($h < 0 || $h > 23 || $min > 59 || $sec > 59) {
+      return null;
+    }
+    return sprintf('%02d:%02d:%02d', $h, $min, $sec);
   }
 
   public static function register_routes(string $ns) {
@@ -318,13 +395,20 @@ class NC_Rest_Asistencia {
         'callback'            => [__CLASS__, 'lista_alumnos'],
         'permission_callback' => [__CLASS__, 'can_access'],
         'args'                => [
-          'aula_id'     => ['type' => 'integer', 'required' => false],
-          'curso_id'    => ['type' => 'integer', 'required' => false],
-          'materia_id'  => ['type' => 'integer', 'required' => false],
-          'search'      => ['type' => 'string', 'required' => false],
-          'subgrupo'    => ['type' => 'string', 'required' => false],
-          'fecha_desde' => ['type' => 'string', 'required' => false],
-          'fecha_hasta' => ['type' => 'string', 'required' => false],
+          'aula_id'      => ['type' => 'integer', 'required' => false],
+          'aula_ids'     => ['type' => 'string', 'required' => false],
+          'curso_id'     => ['type' => 'integer', 'required' => false],
+          'curso_ids'    => ['type' => 'string', 'required' => false],
+          'facultad_id'  => ['type' => 'integer', 'required' => false],
+          'facultad_ids' => ['type' => 'string', 'required' => false],
+          'carrera_id'   => ['type' => 'integer', 'required' => false],
+          'carrera_ids'  => ['type' => 'string', 'required' => false],
+          'materia_id'   => ['type' => 'integer', 'required' => false],
+          'materia_ids'  => ['type' => 'string', 'required' => false],
+          'search'       => ['type' => 'string', 'required' => false],
+          'subgrupo'     => ['type' => 'string', 'required' => false],
+          'fecha_desde'  => ['type' => 'string', 'required' => false],
+          'fecha_hasta'  => ['type' => 'string', 'required' => false],
         ],
       ],
     ]);
@@ -517,6 +601,27 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::READABLE,
         'callback'            => [__CLASS__, 'simulacros_config'],
+        'permission_callback' => [__CLASS__, 'can_access'],
+      ],
+    ]);
+    register_rest_route($ns, '/asistencia/simulacros/dashboard', [
+      [
+        'methods'             => WP_REST_Server::READABLE,
+        'callback'            => [__CLASS__, 'simulacros_dashboard'],
+        'permission_callback' => [__CLASS__, 'can_access'],
+      ],
+    ]);
+    register_rest_route($ns, '/asistencia/simulacros/alumnos', [
+      [
+        'methods'             => WP_REST_Server::READABLE,
+        'callback'            => [__CLASS__, 'simulacros_alumnos_search'],
+        'permission_callback' => [__CLASS__, 'can_access'],
+      ],
+    ]);
+    register_rest_route($ns, '/asistencia/simulacros/alumno/(?P<id>\d+)/historial', [
+      [
+        'methods'             => WP_REST_Server::READABLE,
+        'callback'            => [__CLASS__, 'simulacros_alumno_historial'],
         'permission_callback' => [__CLASS__, 'can_access'],
       ],
     ]);
@@ -873,10 +978,14 @@ class NC_Rest_Asistencia {
     ), ARRAY_A);
     if (!$row) return self::err('Sesión no encontrada', 404);
 
+    $sel_hora = self::asistencia_items_has_column('hora_registro')
+      ? 'i.hora_registro'
+      : 'NULL AS hora_registro';
     $items = $wpdb->get_results($wpdb->prepare(
       "SELECT i.id, i.alumno_id,
               COALESCE(m.asistio, i.asistio) AS asistio,
               COALESCE(NULLIF(TRIM(m.observacion), ''), i.observacion) AS observacion,
+              $sel_hora,
               i.modified_at
        FROM $t_items i
        LEFT JOIN $t_mod m ON m.asistencia_id = i.asistencia_id AND m.asistencia_item_id = i.id
@@ -1008,17 +1117,31 @@ class NC_Rest_Asistencia {
     $asistencia_id = (int) $wpdb->insert_id;
     if ($asistencia_id <= 0) return self::err('Error al crear la sesión', 500);
 
+    $has_hora = self::asistencia_items_has_column('hora_registro');
     foreach ($items as $it) {
       $alumno_id = (int)($it['alumno_id'] ?? 0);
       if ($alumno_id <= 0) continue;
-      $asistio = isset($it['asistio']) ? (int)(bool)$it['asistio'] : 1;
+      // Simulacro: por defecto ausente (lista desmarcada). Clase regular: presente.
+      $default_asistio = ($simulacro_id > 0) ? 0 : 1;
+      $asistio = array_key_exists('asistio', $it) ? (int)(bool)$it['asistio'] : $default_asistio;
       $obs = isset($it['observacion']) ? sanitize_textarea_field((string)$it['observacion']) : null;
-      $wpdb->insert($t_items, [
+      $row_item = [
         'asistencia_id' => $asistencia_id,
         'alumno_id' => $alumno_id,
         'asistio' => $asistio,
         'observacion' => $obs ?: null,
-      ]);
+      ];
+      if ($has_hora) {
+        $hora = self::normalize_hora_registro($it['hora_registro'] ?? null);
+        if ($asistio === 1 && $hora === null && $simulacro_id > 0) {
+          $hora = self::now_paraguay_time();
+        }
+        if ($asistio !== 1) {
+          $hora = null;
+        }
+        $row_item['hora_registro'] = $hora;
+      }
+      $wpdb->insert($t_items, $row_item);
     }
     return self::ok(['id' => $asistencia_id], 201);
   }
@@ -1096,8 +1219,12 @@ class NC_Rest_Asistencia {
       $wpdb->update($t_asis, $update_sesion, ['id' => $id]);
     }
 
+    $has_hora = self::asistencia_items_has_column('hora_registro');
+    $sel_current = $has_hora
+      ? 'id, alumno_id, asistio, observacion, hora_registro'
+      : 'id, alumno_id, asistio, observacion';
     $current = $wpdb->get_results($wpdb->prepare(
-      "SELECT id, alumno_id, asistio, observacion FROM $t_items WHERE asistencia_id=%d",
+      "SELECT $sel_current FROM $t_items WHERE asistencia_id=%d",
       $id
     ), ARRAY_A);
     $by_id = [];
@@ -1116,12 +1243,25 @@ class NC_Rest_Asistencia {
       $asistio = ($asistio_raw === 0 || $asistio_raw === '0' || $asistio_raw === false) ? 0 : 1;
       $obs = isset($it['observacion']) ? sanitize_textarea_field((string)$it['observacion']) : '';
       if ($obs === null) $obs = '';
-      $wpdb->insert($t_items, [
+      $insert_item = [
         'asistencia_id' => $id,
         'alumno_id' => $alumno_id,
         'asistio' => $asistio,
         'observacion' => $obs,
-      ], ['%d', '%d', '%d', '%s']);
+      ];
+      $formats = ['%d', '%d', '%d', '%s'];
+      if ($has_hora) {
+        $hora = self::normalize_hora_registro($it['hora_registro'] ?? null);
+        if ($asistio === 1 && $hora === null) {
+          $hora = self::now_paraguay_time();
+        }
+        if ($asistio !== 1) {
+          $hora = null;
+        }
+        $insert_item['hora_registro'] = $hora;
+        $formats[] = '%s';
+      }
+      $wpdb->insert($t_items, $insert_item, $formats);
       if ($wpdb->last_error) {
         return self::err('Error al agregar alumno a la sesión: ' . $wpdb->last_error, 500);
       }
@@ -1150,6 +1290,32 @@ class NC_Rest_Asistencia {
         ], ['%d', '%d', '%d', '%s', '%d']);
         if ($wpdb->last_error) {
           return self::err('Error al guardar modificación: ' . $wpdb->last_error, 500);
+        }
+        // Hora de marcado (Paraguay): se guarda en el ítem, no en modificaciones.
+        if ($has_hora) {
+          $hora = self::normalize_hora_registro($it['hora_registro'] ?? null);
+          if ($asistio === 1 && $hora === null) {
+            $prev = isset($ex['hora_registro']) ? self::normalize_hora_registro($ex['hora_registro']) : null;
+            $hora = $prev ?: self::now_paraguay_time();
+          }
+          if ($asistio !== 1) {
+            $hora = null;
+          }
+          $item_row_id = (int) $ex['id'];
+          if ($hora === null) {
+            $wpdb->query($wpdb->prepare(
+              "UPDATE $t_items SET hora_registro = NULL WHERE id = %d",
+              $item_row_id
+            ));
+          } else {
+            $wpdb->update(
+              $t_items,
+              ['hora_registro' => $hora],
+              ['id' => $item_row_id],
+              ['%s'],
+              ['%d']
+            );
+          }
         }
       }
     }
@@ -2032,11 +2198,13 @@ class NC_Rest_Asistencia {
     $t_asis = $wpdb->prefix . 'conducta_asistencias';
     $t_mod  = $wpdb->prefix . 'conducta_asistencia_modificaciones';
 
-    $aula_id = self::int_or_null($req->get_param('aula_id'));
-    $curso_id = self::int_or_null($req->get_param('curso_id'));
+    $aula_ids = self::int_ids_param($req, 'aula_ids', 'aula_id');
+    $curso_ids = self::int_ids_param($req, 'curso_ids', 'curso_id');
+    $facultad_ids = self::int_ids_param($req, 'facultad_ids', 'facultad_id');
+    $carrera_ids = self::int_ids_param($req, 'carrera_ids', 'carrera_id');
+    $materia_ids = self::int_ids_param($req, 'materia_ids', 'materia_id');
     $search = self::norm_str($req->get_param('search'));
     $subgrupo = trim(sanitize_text_field((string) ($req->get_param('subgrupo') ?? '')));
-    $materia_id = self::int_or_null($req->get_param('materia_id'));
     $fecha_desde = self::req_query_str($req, 'fecha_desde');
     $fecha_hasta = self::req_query_str($req, 'fecha_hasta');
     if ($fecha_desde !== '' && !self::parse_ymd_date($fecha_desde)) $fecha_desde = '';
@@ -2055,27 +2223,46 @@ class NC_Rest_Asistencia {
       "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'subgrupo'",
       $t_al
     ))) > 0;
+    $has_facultad_col = ((int) $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'facultad_id'",
+      $t_al
+    ))) > 0;
+    $has_carrera_col = ((int) $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'carrera_id'",
+      $t_al
+    ))) > 0;
     $use_rel_aulas = ($wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t_al_a) . "'") === $t_al_a);
-    if ($aula_id) {
+    if (!empty($aula_ids)) {
+      $ph = implode(',', array_fill(0, count($aula_ids), '%d'));
       if ($has_grupo_col && $use_rel_aulas) {
-        $where .= ' AND (a.grupo_id=%d OR a.aula_id=%d OR EXISTS (SELECT 1 FROM ' . $t_al_a . ' ag WHERE ag.alumno_id=a.id AND ag.aula_id=%d AND ag.activo=1))';
-        $params[] = $aula_id;
-        $params[] = $aula_id;
-        $params[] = $aula_id;
+        $where .= " AND (a.grupo_id IN ($ph) OR a.aula_id IN ($ph) OR EXISTS (SELECT 1 FROM $t_al_a ag WHERE ag.alumno_id=a.id AND ag.aula_id IN ($ph) AND ag.activo=1))";
+        $params = array_merge($params, $aula_ids, $aula_ids, $aula_ids);
       } elseif ($has_grupo_col) {
-        $where .= ' AND (a.grupo_id=%d OR a.aula_id=%d)';
-        $params[] = $aula_id;
-        $params[] = $aula_id;
+        $where .= " AND (a.grupo_id IN ($ph) OR a.aula_id IN ($ph))";
+        $params = array_merge($params, $aula_ids, $aula_ids);
       } elseif ($use_rel_aulas) {
-        $where .= ' AND (a.aula_id=%d OR EXISTS (SELECT 1 FROM ' . $t_al_a . ' ag WHERE ag.alumno_id=a.id AND ag.aula_id=%d AND ag.activo=1))';
-        $params[] = $aula_id;
-        $params[] = $aula_id;
+        $where .= " AND (a.aula_id IN ($ph) OR EXISTS (SELECT 1 FROM $t_al_a ag WHERE ag.alumno_id=a.id AND ag.aula_id IN ($ph) AND ag.activo=1))";
+        $params = array_merge($params, $aula_ids, $aula_ids);
       } else {
-        $where .= ' AND a.aula_id=%d';
-        $params[] = $aula_id;
+        $where .= " AND a.aula_id IN ($ph)";
+        $params = array_merge($params, $aula_ids);
       }
     }
-    if ($curso_id) { $where .= ' AND a.curso_id=%d'; $params[] = $curso_id; }
+    if (!empty($curso_ids)) {
+      $ph = implode(',', array_fill(0, count($curso_ids), '%d'));
+      $where .= " AND a.curso_id IN ($ph)";
+      $params = array_merge($params, $curso_ids);
+    }
+    if (!empty($facultad_ids) && $has_facultad_col) {
+      $ph = implode(',', array_fill(0, count($facultad_ids), '%d'));
+      $where .= " AND a.facultad_id IN ($ph)";
+      $params = array_merge($params, $facultad_ids);
+    }
+    if (!empty($carrera_ids) && $has_carrera_col) {
+      $ph = implode(',', array_fill(0, count($carrera_ids), '%d'));
+      $where .= " AND a.carrera_id IN ($ph)";
+      $params = array_merge($params, $carrera_ids);
+    }
     if ($subgrupo !== '') {
       $col_subgrupo = $wpdb->get_var($wpdb->prepare(
         "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'subgrupo'",
@@ -2087,9 +2274,10 @@ class NC_Rest_Asistencia {
       }
     }
     $t_am = $wpdb->prefix . 'conducta_alumno_materias';
-    if ($materia_id && $wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t_am) . "'") === $t_am) {
-      $where .= ' AND EXISTS (SELECT 1 FROM ' . $t_am . ' am WHERE am.alumno_id=a.id AND am.materia_id=%d)';
-      $params[] = $materia_id;
+    if (!empty($materia_ids) && $wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t_am) . "'") === $t_am) {
+      $ph = implode(',', array_fill(0, count($materia_ids), '%d'));
+      $where .= " AND EXISTS (SELECT 1 FROM $t_am am WHERE am.alumno_id=a.id AND am.materia_id IN ($ph))";
+      $params = array_merge($params, $materia_ids);
     }
     if ($search !== '') {
       $like = '%' . $wpdb->esc_like($search) . '%';
@@ -2134,7 +2322,11 @@ class NC_Rest_Asistencia {
     $stats_params = [];
     if ($fecha_desde !== '') { $stats_where .= ' AND s.fecha>=%s'; $stats_params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $stats_where .= ' AND s.fecha<=%s'; $stats_params[] = $fecha_hasta; }
-    if ($materia_id) { $stats_where .= ' AND s.materia_id=%d'; $stats_params[] = $materia_id; }
+    if (!empty($materia_ids)) {
+      $mph = implode(',', array_fill(0, count($materia_ids), '%d'));
+      $stats_where .= " AND s.materia_id IN ($mph)";
+      $stats_params = array_merge($stats_params, $materia_ids);
+    }
     $stats_sql = "SELECT i.alumno_id, COUNT(*) AS total_clases, COALESCE(SUM(COALESCE(m.asistio, i.asistio)), 0) AS asistidas
        FROM $t_items i
        LEFT JOIN $t_mod m ON m.asistencia_id = i.asistencia_id AND m.asistencia_item_id = i.id
@@ -3581,7 +3773,11 @@ class NC_Rest_Asistencia {
     }
 
     $inner = new WP_REST_Request('GET', '');
-    foreach (['aula_id', 'curso_id', 'materia_id', 'search', 'subgrupo', 'fecha_desde', 'fecha_hasta'] as $p) {
+    foreach ([
+      'aula_id', 'aula_ids', 'curso_id', 'curso_ids',
+      'facultad_id', 'facultad_ids', 'carrera_id', 'carrera_ids',
+      'materia_id', 'materia_ids', 'search', 'subgrupo', 'fecha_desde', 'fecha_hasta',
+    ] as $p) {
       $v = $req->get_param($p);
       if ($v !== null && $v !== '') {
         $inner->set_param($p, $v);
@@ -3597,7 +3793,11 @@ class NC_Rest_Asistencia {
       return self::err('No hay alumnos para exportar con los filtros indicados.', 400);
     }
 
-    $filt_materia_id = self::int_or_null($req->get_param('materia_id'));
+    $filt_materia_ids = self::int_ids_param($req, 'materia_ids', 'materia_id');
+    $filt_materia_set = [];
+    foreach ($filt_materia_ids as $mid) {
+      $filt_materia_set[(int) $mid] = true;
+    }
 
     $by_key = [];
     $rows_by_alumno = [];
@@ -3610,7 +3810,7 @@ class NC_Rest_Asistencia {
       $hist = self::get_historial_rows_for_export($aid, $fecha_desde, $fecha_hasta);
       $rows_by_alumno[$aid] = [];
       foreach ($hist as $it) {
-        if ($filt_materia_id && (int) ($it['materia_id'] ?? 0) !== $filt_materia_id) {
+        if ($filt_materia_set && !isset($filt_materia_set[(int) ($it['materia_id'] ?? 0)])) {
           continue;
         }
         $sesion_id = (int) ($it['asistencia_id'] ?? 0);
@@ -4324,7 +4524,17 @@ class NC_Rest_Asistencia {
     ]);
   }
 
+  /** Crear/importar simulacros: no docentes ni oficina (solo administración). */
+  private static function can_manage_simulacro_listas(): bool {
+    if (NC_Roles::user_is_admin()) return true;
+    if (NC_Roles::user_is_docente_or_oficina()) return false;
+    return NC_Roles::user_can_manage_all_attendance();
+  }
+
   public static function preview_simulacro_excel(WP_REST_Request $req) {
+    if (!self::can_manage_simulacro_listas()) {
+      return self::err('No tenés permiso para importar simulacros. Solo podés tomar la lista.', 403);
+    }
     $out = NC_Simulacro_Import::preview($req);
     if (is_wp_error($out)) return $out;
     return self::ok($out);
@@ -4340,18 +4550,28 @@ class NC_Rest_Asistencia {
       return self::ok(['items' => []]);
     }
     $t_sa = $wpdb->prefix . 'conducta_simulacro_alumnos';
-    $rows = $wpdb->get_results(
-      "SELECT s.id, s.nombre, s.materia_id, s.aula_id, s.docente_encargado_id, s.created_at,
+    $fecha = self::req_query_str($req, 'fecha');
+    if ($fecha !== '' && !self::parse_ymd_date($fecha)) {
+      return self::err('Fecha inválida. Usá formato AAAA-MM-DD.');
+    }
+    $where = 's.activo=1';
+    $params = [];
+    if ($fecha !== '') {
+      $where .= ' AND s.fecha=%s';
+      $params[] = $fecha;
+    }
+    $sql = "SELECT s.id, s.nombre, s.materia_id, s.aula_id, s.docente_encargado_id, s.fecha, s.created_at,
               m.nombre AS materia_nombre,
               a.nombre AS aula_nombre,
               (SELECT COUNT(*) FROM $t_sa sa WHERE sa.simulacro_id = s.id) AS total_alumnos
        FROM $t s
        LEFT JOIN $t_m m ON m.id = s.materia_id
        LEFT JOIN $t_a a ON a.id = s.aula_id
-       WHERE s.activo=1
-       ORDER BY s.created_at DESC, s.id DESC",
-      ARRAY_A
-    );
+       WHERE $where
+       ORDER BY s.fecha DESC, s.created_at DESC, s.id DESC";
+    $rows = $params
+      ? $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A)
+      : $wpdb->get_results($sql, ARRAY_A);
     return self::ok(['items' => $rows ?: []]);
   }
 
@@ -4404,18 +4624,25 @@ class NC_Rest_Asistencia {
     if (!$user_id) {
       return self::err('No autorizado', 401);
     }
+    if (!self::can_manage_simulacro_listas()) {
+      return self::err('No tenés permiso para crear simulacros. Solo podés tomar la lista.', 403);
+    }
 
     $p = $req->get_json_params() ?: [];
     $materia_id = (int) ($p['materia_id'] ?? 0);
     $aula_id = (int) ($p['aula_id'] ?? 0);
     $alumno_ids = isset($p['alumno_ids']) && is_array($p['alumno_ids']) ? $p['alumno_ids'] : [];
     $nombre = self::norm_str($p['nombre'] ?? '');
+    $fecha = self::norm_str($p['fecha'] ?? '');
 
     if ($materia_id <= 0) {
       return self::err('Seleccione el tipo de examen (materia).');
     }
     if ($aula_id <= 0) {
       return self::err('Seleccione el aula física.');
+    }
+    if ($fecha === '' || !self::parse_ymd_date($fecha)) {
+      return self::err('Indicá la fecha del simulacro (AAAA-MM-DD).');
     }
 
     $docente_id = self::resolve_docente_examen_id();
@@ -4453,15 +4680,17 @@ class NC_Rest_Asistencia {
 
     $aula_label = trim(explode('->', (string) ($aula['nombre'] ?? ''))[0]);
     if ($nombre === '') {
-      $dt = new DateTimeImmutable('now', new DateTimeZone('America/Asuncion'));
-      $nombre = $materia_nombre . ' — Aula ' . ($aula_label !== '' ? $aula_label : $aula_id) . ' — ' . $dt->format('d/m/Y H:i');
+      $fecha_label = DateTimeImmutable::createFromFormat('Y-m-d', $fecha)
+        ? DateTimeImmutable::createFromFormat('Y-m-d', $fecha)->format('d/m/Y')
+        : $fecha;
+      $nombre = $materia_nombre . ' — Aula ' . ($aula_label !== '' ? $aula_label : $aula_id) . ' — ' . $fecha_label;
     }
 
     $t = $wpdb->prefix . 'conducta_simulacros';
     $t_sa = $wpdb->prefix . 'conducta_simulacro_alumnos';
     $dt_py = new DateTimeImmutable('now', new DateTimeZone('America/Asuncion'));
 
-    $wpdb->insert($t, [
+    $insert = [
       'nombre' => $nombre,
       'materia_id' => $materia_id,
       'aula_id' => $aula_id,
@@ -4469,7 +4698,17 @@ class NC_Rest_Asistencia {
       'creado_por' => $user_id,
       'created_at' => $dt_py->format('Y-m-d H:i:s'),
       'activo' => 1,
-    ]);
+    ];
+    // Columna fecha (migración suave si aún no existe).
+    $has_fecha = (int) $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'fecha'",
+      $t
+    ));
+    if ($has_fecha) {
+      $insert['fecha'] = $fecha;
+    }
+
+    $wpdb->insert($t, $insert);
     $sim_id = (int) $wpdb->insert_id;
     if ($sim_id <= 0) {
       return self::err('Error al crear el simulacro.', 500);
@@ -4497,6 +4736,9 @@ class NC_Rest_Asistencia {
   }
 
   public static function delete_simulacro(WP_REST_Request $req) {
+    if (!self::can_manage_simulacro_listas()) {
+      return self::err('No tenés permiso para eliminar simulacros.', 403);
+    }
     self::ensure_tables();
     global $wpdb;
     $id = (int) $req['id'];
@@ -4510,5 +4752,574 @@ class NC_Rest_Asistencia {
     }
     $wpdb->update($t, ['activo' => 0], ['id' => $id]);
     return self::ok(['deleted' => true]);
+  }
+
+  /** Filtro SQL: solo sesiones de simulacro (columna simulacro_id y/o subgrupo). */
+  private static function sql_simulacro_sesion_filter(string $alias = 'a'): string {
+    $parts = [];
+    if (self::asistencias_has_column('simulacro_id')) {
+      $parts[] = "{$alias}.simulacro_id > 0";
+    }
+    if (self::asistencias_has_column('subgrupo')) {
+      $parts[] = "LOWER(COALESCE({$alias}.subgrupo, '')) = 'simulacro'";
+    }
+    if (empty($parts)) {
+      return '0=1';
+    }
+    return '(' . implode(' OR ', $parts) . ')';
+  }
+
+  /**
+   * Solo exámenes de simulacro: sesión de simulacro + materia tipo examen.
+   * Excluye asistencia de clase normal.
+   */
+  private static function sql_simulacro_examen_filter(string $alias = 'a'): string {
+    global $wpdb;
+    $t_mat = $wpdb->prefix . 'conducta_materias';
+    $sim = self::sql_simulacro_sesion_filter($alias);
+    return "$sim AND EXISTS (
+      SELECT 1 FROM $t_mat _mex
+      WHERE _mex.id = {$alias}.materia_id
+        AND LOWER(COALESCE(_mex.nombre, '')) LIKE '%examen%'
+    )";
+  }
+
+  /** Subquery de totales por sesión con modificaciones aplicadas. */
+  private static function sql_asistencia_totales_subq(): string {
+    global $wpdb;
+    $t_items = $wpdb->prefix . 'conducta_asistencia_items';
+    $t_mod = $wpdb->prefix . 'conducta_asistencia_modificaciones';
+    return "(SELECT i.asistencia_id, COUNT(*) AS total, COALESCE(SUM(COALESCE(m.asistio, i.asistio)), 0) AS presentes
+            FROM $t_items i
+            LEFT JOIN $t_mod m ON m.asistencia_id = i.asistencia_id AND m.asistencia_item_id = i.id
+            GROUP BY i.asistencia_id)";
+  }
+
+  private static function aula_label_corta(?string $nombre): string {
+    $nombre = trim((string) $nombre);
+    if ($nombre === '') return 'Sin aula';
+    return trim(explode('->', $nombre)[0]) ?: 'Sin aula';
+  }
+
+  /**
+   * Dashboard de exámenes simulacro.
+   * ?agrupacion=dia|semana|rango&fecha_desde=&fecha_hasta=&aula_id=
+   * Compat: ?mes=YYYY-MM (rango = ese mes).
+   */
+  public static function simulacros_dashboard(WP_REST_Request $req) {
+    $hoy = date('Y-m-d');
+    $empty = [
+      'agrupacion' => 'dia',
+      'fecha_desde' => date('Y-m-d', strtotime('-29 days')),
+      'fecha_hasta' => $hoy,
+      'periodo_anterior_desde' => '',
+      'periodo_anterior_hasta' => '',
+      'aula_id' => null,
+      'promedio_actual' => 0,
+      'promedio_anterior' => 0,
+      'sesiones_actual' => 0,
+      'sesiones_anterior' => 0,
+      'total_registros' => 0,
+      'total_presentes' => 0,
+      'alumnos_en_listas' => 0,
+      'por_aula' => [],
+      'serie' => [],
+      'por_fecha' => [],
+      'aulas' => [],
+      // compat con UI anterior
+      'mes_actual' => date('Y-m'),
+      'mes_anterior' => date('Y-m', strtotime('-1 month')),
+      'sesiones_mes_actual' => 0,
+      'sesiones_mes_anterior' => 0,
+    ];
+
+    try {
+      self::ensure_tables();
+      global $wpdb;
+      $t_asis = $wpdb->prefix . 'conducta_asistencias';
+      $t_items = $wpdb->prefix . 'conducta_asistencia_items';
+      $t_aul = NC_DB::table_grupos();
+      $t_sim = $wpdb->prefix . 'conducta_simulacros';
+      $t_sa = $wpdb->prefix . 'conducta_simulacro_alumnos';
+
+      $tables = $wpdb->get_col('SHOW TABLES');
+      if (!is_array($tables) || !in_array($t_asis, $tables, true) || !in_array($t_items, $tables, true)) {
+        return self::ok($empty);
+      }
+
+      $agrupacion = strtolower(self::norm_str($req->get_param('agrupacion')));
+      if (!in_array($agrupacion, ['dia', 'semana', 'rango'], true)) {
+        $agrupacion = 'dia';
+      }
+
+      $fecha_desde = self::req_query_str($req, 'fecha_desde');
+      $fecha_hasta = self::req_query_str($req, 'fecha_hasta');
+      $mes_param = self::norm_str($req->get_param('mes'));
+
+      if ($fecha_desde !== '' && !self::parse_ymd_date($fecha_desde)) $fecha_desde = '';
+      if ($fecha_hasta !== '' && !self::parse_ymd_date($fecha_hasta)) $fecha_hasta = '';
+
+      if ($fecha_desde === '' && $fecha_hasta === '' && $mes_param !== '' && preg_match('/^\d{4}-\d{2}$/', $mes_param)) {
+        $fecha_desde = $mes_param . '-01';
+        $fecha_hasta = date('Y-m-t', strtotime($fecha_desde));
+        $agrupacion = 'rango';
+      }
+
+      if ($fecha_hasta === '') $fecha_hasta = $hoy;
+      if ($fecha_desde === '') {
+        if ($agrupacion === 'semana') {
+          $fecha_desde = date('Y-m-d', strtotime($fecha_hasta . ' -11 weeks'));
+        } elseif ($agrupacion === 'rango') {
+          $fecha_desde = date('Y-m-01', strtotime($fecha_hasta));
+        } else {
+          $fecha_desde = date('Y-m-d', strtotime($fecha_hasta . ' -29 days'));
+        }
+      }
+      if ($fecha_desde > $fecha_hasta) {
+        $tmp = $fecha_desde;
+        $fecha_desde = $fecha_hasta;
+        $fecha_hasta = $tmp;
+      }
+
+      $aula_id = self::int_or_null($req->get_param('aula_id'));
+      if ($aula_id !== null && $aula_id <= 0) $aula_id = null;
+
+      $days = (int) ((strtotime($fecha_hasta) - strtotime($fecha_desde)) / 86400) + 1;
+      if ($days < 1) $days = 1;
+      $periodo_ant_hasta = date('Y-m-d', strtotime($fecha_desde . ' -1 day'));
+      $periodo_ant_desde = date('Y-m-d', strtotime($periodo_ant_hasta . ' -' . ($days - 1) . ' days'));
+
+      $sim_filter = self::sql_simulacro_examen_filter('a');
+      $subq = self::sql_asistencia_totales_subq();
+
+      $where_base = "a.activo=1 AND $sim_filter AND a.fecha >= %s AND a.fecha <= %s";
+      $params_base = [$fecha_desde, $fecha_hasta];
+      if ($aula_id !== null) {
+        $where_base .= ' AND a.aula_id=%d';
+        $params_base[] = $aula_id;
+      }
+
+      $where_ant = "a.activo=1 AND $sim_filter AND a.fecha >= %s AND a.fecha <= %s";
+      $params_ant = [$periodo_ant_desde, $periodo_ant_hasta];
+      if ($aula_id !== null) {
+        $where_ant .= ' AND a.aula_id=%d';
+        $params_ant[] = $aula_id;
+      }
+
+      $totales = $wpdb->get_row(
+        $wpdb->prepare(
+          "SELECT COUNT(DISTINCT a.id) AS sesiones,
+                  COALESCE(SUM(i.total),0) AS total_registros,
+                  COALESCE(SUM(i.presentes),0) AS total_presentes
+           FROM $t_asis a
+           LEFT JOIN $subq i ON i.asistencia_id = a.id
+           WHERE $where_base",
+          $params_base
+        ),
+        ARRAY_A
+      );
+      if (!is_array($totales)) {
+        $totales = ['sesiones' => 0, 'total_registros' => 0, 'total_presentes' => 0];
+      }
+
+      $totales_ant = $wpdb->get_row(
+        $wpdb->prepare(
+          "SELECT COUNT(DISTINCT a.id) AS sesiones,
+                  COALESCE(SUM(i.total),0) AS total_registros,
+                  COALESCE(SUM(i.presentes),0) AS total_presentes
+           FROM $t_asis a
+           LEFT JOIN $subq i ON i.asistencia_id = a.id
+           WHERE $where_ant",
+          $params_ant
+        ),
+        ARRAY_A
+      );
+      if (!is_array($totales_ant)) {
+        $totales_ant = ['sesiones' => 0, 'total_registros' => 0, 'total_presentes' => 0];
+      }
+
+      $promedio_actual = 0;
+      $tr = (float) ($totales['total_registros'] ?? 0);
+      if ($tr > 0) {
+        $promedio_actual = round(100 * (float) ($totales['total_presentes'] ?? 0) / $tr, 1);
+      }
+      $promedio_anterior = 0;
+      $tr_ant = (float) ($totales_ant['total_registros'] ?? 0);
+      if ($tr_ant > 0) {
+        $promedio_anterior = round(100 * (float) ($totales_ant['total_presentes'] ?? 0) / $tr_ant, 1);
+      }
+
+      $por_aula = [];
+      $aulas = [];
+      if (in_array($t_aul, $tables, true)) {
+        $por_aula_raw = $wpdb->get_results(
+          $wpdb->prepare(
+            "SELECT a.aula_id, au.nombre AS aula_nombre,
+                    COUNT(DISTINCT a.id) AS sesiones,
+                    COALESCE(SUM(ii.total),0) AS total_registros,
+                    COALESCE(SUM(ii.presentes),0) AS total_presentes
+             FROM $t_asis a
+             LEFT JOIN $t_aul au ON au.id = a.aula_id
+             LEFT JOIN $subq ii ON ii.asistencia_id = a.id
+             WHERE $where_base
+             GROUP BY a.aula_id, au.nombre
+             ORDER BY au.nombre",
+            $params_base
+          ),
+          ARRAY_A
+        );
+        foreach (($por_aula_raw ?: []) as $row) {
+          $r = (float) ($row['total_registros'] ?? 0);
+          $row['porcentaje'] = $r > 0
+            ? round(100 * (float) ($row['total_presentes'] ?? 0) / $r, 1)
+            : 0;
+          $row['aula_nombre'] = self::aula_label_corta($row['aula_nombre'] ?? '');
+          $por_aula[] = $row;
+        }
+
+        // Catálogo de aulas con algún simulacro-examen (para el filtro).
+        $aulas_raw = $wpdb->get_results(
+          "SELECT DISTINCT a.aula_id, au.nombre AS aula_nombre
+           FROM $t_asis a
+           LEFT JOIN $t_aul au ON au.id = a.aula_id
+           WHERE a.activo=1 AND $sim_filter AND a.aula_id IS NOT NULL AND a.aula_id > 0
+           ORDER BY au.nombre ASC",
+          ARRAY_A
+        );
+        foreach (($aulas_raw ?: []) as $ar) {
+          $aid = (int) ($ar['aula_id'] ?? 0);
+          if ($aid <= 0) continue;
+          $aulas[] = [
+            'id' => $aid,
+            'nombre' => self::aula_label_corta($ar['aula_nombre'] ?? ''),
+          ];
+        }
+      }
+
+      $serie = [];
+      if ($agrupacion === 'semana') {
+        $serie_raw = $wpdb->get_results(
+          $wpdb->prepare(
+            "SELECT CONCAT(YEAR(a.fecha), '-S', LPAD(WEEK(a.fecha,3),2,'0')) AS periodo,
+                    MIN(a.fecha) AS fecha_inicio,
+                    MAX(a.fecha) AS fecha_fin,
+                    COUNT(DISTINCT a.id) AS sesiones,
+                    COALESCE(SUM(i.total),0) AS total_registros,
+                    COALESCE(SUM(i.presentes),0) AS total_presentes
+             FROM $t_asis a
+             LEFT JOIN $subq i ON i.asistencia_id = a.id
+             WHERE $where_base
+             GROUP BY YEAR(a.fecha), WEEK(a.fecha,3)
+             ORDER BY YEAR(a.fecha) ASC, WEEK(a.fecha,3) ASC",
+            $params_base
+          ),
+          ARRAY_A
+        );
+      } else {
+        // dia y rango: serie diaria dentro del rango
+        $serie_raw = $wpdb->get_results(
+          $wpdb->prepare(
+            "SELECT DATE_FORMAT(a.fecha,'%%Y-%%m-%%d') AS periodo,
+                    a.fecha AS fecha_inicio,
+                    a.fecha AS fecha_fin,
+                    COUNT(DISTINCT a.id) AS sesiones,
+                    COALESCE(SUM(i.total),0) AS total_registros,
+                    COALESCE(SUM(i.presentes),0) AS total_presentes
+             FROM $t_asis a
+             LEFT JOIN $subq i ON i.asistencia_id = a.id
+             WHERE $where_base
+             GROUP BY a.fecha
+             ORDER BY a.fecha ASC",
+            $params_base
+          ),
+          ARRAY_A
+        );
+      }
+
+      foreach (($serie_raw ?: []) as $row) {
+        $r = (float) ($row['total_registros'] ?? 0);
+        $item = [
+          'periodo' => $row['periodo'],
+          'fecha' => $row['periodo'], // compat gráfico
+          'fecha_inicio' => $row['fecha_inicio'] ?? null,
+          'fecha_fin' => $row['fecha_fin'] ?? null,
+          'porcentaje' => $r > 0 ? round(100 * (float) ($row['total_presentes'] ?? 0) / $r, 1) : 0,
+          'sesiones' => (int) ($row['sesiones'] ?? 0),
+          'total_registros' => (int) ($row['total_registros'] ?? 0),
+          'total_presentes' => (int) ($row['total_presentes'] ?? 0),
+        ];
+        $serie[] = $item;
+      }
+
+      $alumnos_en_listas = 0;
+      if (in_array($t_sim, $tables, true) && in_array($t_sa, $tables, true)) {
+        $has_fecha_sim = ((int) $wpdb->get_var($wpdb->prepare(
+          "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'fecha'",
+          $t_sim
+        ))) > 0;
+        $alu_where = 's.activo=1';
+        $alu_params = [];
+        if ($has_fecha_sim) {
+          $alu_where .= ' AND s.fecha >= %s AND s.fecha <= %s';
+          $alu_params[] = $fecha_desde;
+          $alu_params[] = $fecha_hasta;
+        }
+        if ($aula_id !== null) {
+          $alu_where .= ' AND s.aula_id=%d';
+          $alu_params[] = $aula_id;
+        }
+        $alu_sql = "SELECT COUNT(DISTINCT sa.alumno_id)
+                    FROM $t_sa sa
+                    INNER JOIN $t_sim s ON s.id = sa.simulacro_id
+                    WHERE $alu_where";
+        $alumnos_en_listas = $alu_params
+          ? (int) $wpdb->get_var($wpdb->prepare($alu_sql, $alu_params))
+          : (int) $wpdb->get_var($alu_sql);
+      }
+
+      $mes_actual = substr($fecha_hasta, 0, 7);
+      $mes_anterior = date('Y-m', strtotime($mes_actual . '-01 -1 month'));
+
+      return self::ok([
+        'agrupacion' => $agrupacion,
+        'fecha_desde' => $fecha_desde,
+        'fecha_hasta' => $fecha_hasta,
+        'periodo_anterior_desde' => $periodo_ant_desde,
+        'periodo_anterior_hasta' => $periodo_ant_hasta,
+        'aula_id' => $aula_id,
+        'promedio_actual' => $promedio_actual,
+        'promedio_anterior' => $promedio_anterior,
+        'sesiones_actual' => (int) ($totales['sesiones'] ?? 0),
+        'sesiones_anterior' => (int) ($totales_ant['sesiones'] ?? 0),
+        'total_registros' => (int) ($totales['total_registros'] ?? 0),
+        'total_presentes' => (int) ($totales['total_presentes'] ?? 0),
+        'alumnos_en_listas' => $alumnos_en_listas,
+        'por_aula' => $por_aula,
+        'serie' => $serie,
+        'por_fecha' => $serie, // compat
+        'aulas' => $aulas,
+        'mes_actual' => $mes_actual,
+        'mes_anterior' => $mes_anterior,
+        'sesiones_mes_actual' => (int) ($totales['sesiones'] ?? 0),
+        'sesiones_mes_anterior' => (int) ($totales_ant['sesiones'] ?? 0),
+      ]);
+    } catch (Throwable $e) {
+      error_log('[NC_Asistencia] simulacros_dashboard error: ' . $e->getMessage());
+      return self::ok($empty);
+    }
+  }
+
+  /** Buscar alumnos de simulacro con resumen de asistencia. */
+  public static function simulacros_alumnos_search(WP_REST_Request $req) {
+    self::ensure_tables();
+    global $wpdb;
+
+    $search = self::norm_str($req->get_param('search'));
+    if (mb_strlen($search) < 2) {
+      return self::ok(['items' => []]);
+    }
+
+    $fecha_desde = self::req_query_str($req, 'fecha_desde');
+    $fecha_hasta = self::req_query_str($req, 'fecha_hasta');
+    if ($fecha_desde !== '' && !self::parse_ymd_date($fecha_desde)) $fecha_desde = '';
+    if ($fecha_hasta !== '' && !self::parse_ymd_date($fecha_hasta)) $fecha_hasta = '';
+
+    $t_al = $wpdb->prefix . 'conducta_alumnos';
+    $t_sim = $wpdb->prefix . 'conducta_simulacros';
+    $t_sa = $wpdb->prefix . 'conducta_simulacro_alumnos';
+    $t_asis = $wpdb->prefix . 'conducta_asistencias';
+    $t_items = $wpdb->prefix . 'conducta_asistencia_items';
+    $t_mod = $wpdb->prefix . 'conducta_asistencia_modificaciones';
+
+    $tables = $wpdb->get_col('SHOW TABLES');
+    if (!is_array($tables) || !in_array($t_al, $tables, true)) {
+      return self::ok(['items' => []]);
+    }
+
+    $like = '%' . $wpdb->esc_like($search) . '%';
+    $sim_filter = self::sql_simulacro_examen_filter('s');
+    $has_asis = in_array($t_asis, $tables, true) && in_array($t_items, $tables, true);
+
+    $id_parts = [];
+    if (in_array($t_sim, $tables, true) && in_array($t_sa, $tables, true)) {
+      $id_parts[] = "SELECT DISTINCT sa.alumno_id AS alumno_id
+        FROM $t_sa sa
+        INNER JOIN $t_sim sim ON sim.id = sa.simulacro_id AND sim.activo=1";
+    }
+    if ($has_asis) {
+      $id_parts[] = "SELECT DISTINCT i.alumno_id AS alumno_id
+        FROM $t_items i
+        INNER JOIN $t_asis s ON s.id = i.asistencia_id AND s.activo=1 AND $sim_filter";
+    }
+    if (empty($id_parts)) {
+      return self::ok(['items' => []]);
+    }
+    $ids_union = implode(' UNION ', $id_parts);
+
+    $fecha_stats = '';
+    $params_stats = [];
+    if ($fecha_desde !== '') {
+      $fecha_stats .= ' AND s.fecha >= %s';
+      $params_stats[] = $fecha_desde;
+    }
+    if ($fecha_hasta !== '') {
+      $fecha_stats .= ' AND s.fecha <= %s';
+      $params_stats[] = $fecha_hasta;
+    }
+
+    if ($has_asis) {
+      $sql = "SELECT a.id, a.nombres, a.apellidos, a.ci,
+                COALESCE(stats.total, 0) AS total,
+                COALESCE(stats.presentes, 0) AS presentes
+              FROM $t_al a
+              INNER JOIN ($ids_union) sim_al ON sim_al.alumno_id = a.id
+              LEFT JOIN (
+                SELECT i.alumno_id,
+                       COUNT(*) AS total,
+                       COALESCE(SUM(COALESCE(m.asistio, i.asistio)), 0) AS presentes
+                FROM $t_items i
+                INNER JOIN $t_asis s ON s.id = i.asistencia_id AND s.activo=1 AND $sim_filter
+                LEFT JOIN $t_mod m ON m.asistencia_id = i.asistencia_id AND m.asistencia_item_id = i.id
+                WHERE 1=1 $fecha_stats
+                GROUP BY i.alumno_id
+              ) stats ON stats.alumno_id = a.id
+              WHERE a.activo=1
+                AND (a.ci LIKE %s OR a.nombres LIKE %s OR a.apellidos LIKE %s
+                     OR CONCAT(COALESCE(a.nombres,''), ' ', COALESCE(a.apellidos,'')) LIKE %s
+                     OR CONCAT(COALESCE(a.apellidos,''), ' ', COALESCE(a.nombres,'')) LIKE %s)
+              ORDER BY a.apellidos ASC, a.nombres ASC
+              LIMIT 50";
+      $params = array_merge($params_stats, [$like, $like, $like, $like, $like]);
+    } else {
+      $sql = "SELECT a.id, a.nombres, a.apellidos, a.ci,
+                0 AS total, 0 AS presentes
+              FROM $t_al a
+              INNER JOIN ($ids_union) sim_al ON sim_al.alumno_id = a.id
+              WHERE a.activo=1
+                AND (a.ci LIKE %s OR a.nombres LIKE %s OR a.apellidos LIKE %s
+                     OR CONCAT(COALESCE(a.nombres,''), ' ', COALESCE(a.apellidos,'')) LIKE %s
+                     OR CONCAT(COALESCE(a.apellidos,''), ' ', COALESCE(a.nombres,'')) LIKE %s)
+              ORDER BY a.apellidos ASC, a.nombres ASC
+              LIMIT 50";
+      $params = [$like, $like, $like, $like, $like];
+    }
+    $rows = $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A);
+    $items = [];
+    foreach (($rows ?: []) as $row) {
+      $total = (int) ($row['total'] ?? 0);
+      $presentes = (int) ($row['presentes'] ?? 0);
+      $items[] = [
+        'id' => (int) $row['id'],
+        'nombres' => $row['nombres'],
+        'apellidos' => $row['apellidos'],
+        'ci' => $row['ci'],
+        'total' => $total,
+        'presentes' => $presentes,
+        'ausentes' => max(0, $total - $presentes),
+        'porcentaje' => $total > 0 ? round(100 * $presentes / $total, 1) : 0,
+      ];
+    }
+
+    return self::ok(['items' => $items]);
+  }
+
+  /** Historial de asistencia de un alumno solo en simulacros. */
+  public static function simulacros_alumno_historial(WP_REST_Request $req) {
+    self::ensure_tables();
+    global $wpdb;
+
+    $alumno_id = (int) $req['id'];
+    if ($alumno_id <= 0) {
+      return self::err('Alumno inválido', 400);
+    }
+
+    $fecha_desde = self::req_query_str($req, 'fecha_desde');
+    $fecha_hasta = self::req_query_str($req, 'fecha_hasta');
+    if ($fecha_desde !== '' && !self::parse_ymd_date($fecha_desde)) $fecha_desde = '';
+    if ($fecha_hasta !== '' && !self::parse_ymd_date($fecha_hasta)) $fecha_hasta = '';
+
+    $t_al = $wpdb->prefix . 'conducta_alumnos';
+    $t_items = $wpdb->prefix . 'conducta_asistencia_items';
+    $t_mod = $wpdb->prefix . 'conducta_asistencia_modificaciones';
+    $t_asis = $wpdb->prefix . 'conducta_asistencias';
+    $t_mat = $wpdb->prefix . 'conducta_materias';
+    $t_aul = NC_DB::table_grupos();
+
+    $alumno = $wpdb->get_row($wpdb->prepare(
+      "SELECT id, nombres, apellidos, ci FROM $t_al WHERE id=%d AND activo=1",
+      $alumno_id
+    ), ARRAY_A);
+    if (!$alumno) {
+      return self::err('Alumno no encontrado', 404);
+    }
+
+    $sim_filter = self::sql_simulacro_examen_filter('s');
+    $sel_hora = self::asistencia_items_has_column('hora_registro')
+      ? 'i.hora_registro'
+      : 'NULL AS hora_registro';
+    $sel_sim = self::asistencias_has_column('simulacro_id')
+      ? 's.simulacro_id'
+      : '0 AS simulacro_id';
+    $sel_sub = self::asistencias_has_column('subgrupo')
+      ? 's.subgrupo'
+      : "'' AS subgrupo";
+
+    $where = "i.alumno_id=%d AND s.activo=1 AND $sim_filter";
+    $params = [$alumno_id];
+    if ($fecha_desde !== '') {
+      $where .= ' AND s.fecha >= %s';
+      $params[] = $fecha_desde;
+    }
+    if ($fecha_hasta !== '') {
+      $where .= ' AND s.fecha <= %s';
+      $params[] = $fecha_hasta;
+    }
+
+    $sql = "SELECT i.id AS item_id,
+                   COALESCE(mod_asist.asistio, i.asistio) AS asistio,
+                   COALESCE(NULLIF(TRIM(mod_asist.observacion), ''), i.observacion) AS observacion,
+                   $sel_hora,
+                   s.id AS asistencia_id, s.fecha, s.materia_id, $sel_sim, $sel_sub, s.observacion_general,
+                   s.aula_id,
+                   m.nombre AS materia_nombre,
+                   au.nombre AS aula_nombre
+            FROM $t_items i
+            INNER JOIN $t_asis s ON s.id = i.asistencia_id
+            LEFT JOIN $t_mod mod_asist ON mod_asist.asistencia_id = i.asistencia_id AND mod_asist.asistencia_item_id = i.id
+            LEFT JOIN $t_mat m ON m.id = s.materia_id
+            LEFT JOIN $t_aul au ON au.id = s.aula_id
+            WHERE $where
+            ORDER BY s.fecha DESC, s.created_at DESC, i.id DESC";
+
+    $rows = $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A) ?: [];
+    foreach ($rows as &$row) {
+      self::apply_simulacro_sesion_display($row);
+      $aula = trim((string) ($row['aula_nombre'] ?? ''));
+      if ($aula !== '') {
+        $row['aula_nombre'] = trim(explode('->', $aula)[0]);
+      }
+      $row['asistio'] = (int) ($row['asistio'] ?? 0);
+      $row['bloque'] = (int) ($row['bloque'] ?? 1);
+    }
+    unset($row);
+
+    $total = count($rows);
+    $presentes = 0;
+    foreach ($rows as $r) {
+      if ((int) ($r['asistio'] ?? 0) === 1) {
+        $presentes++;
+      }
+    }
+
+    return self::ok([
+      'alumno' => $alumno,
+      'items' => $rows,
+      'resumen' => [
+        'total' => $total,
+        'presentes' => $presentes,
+        'ausentes' => max(0, $total - $presentes),
+        'porcentaje' => $total > 0 ? round(100 * $presentes / $total, 1) : 0,
+      ],
+    ]);
   }
 }

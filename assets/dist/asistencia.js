@@ -314,6 +314,14 @@
   function canManageStudents() {
     return !!(permissionsCache && permissionsCache.can_manage_students);
   }
+  /** Admin / dirección: pueden crear e importar listas de simulacro. */
+  function canManageSimulacroListas() {
+    if (!permissionsCache) return false;
+    if (permissionsCache.is_admin || permissionsCache.can_manage_attendance) return true;
+    // Docentes y funcionarios de oficina: solo tomar lista.
+    if (permissionsCache.is_docente_or_oficina) return false;
+    return false;
+  }
 
   let viewEl = null;
   let contentEl = null;
@@ -504,8 +512,19 @@
     if (id === 'dashboard') return renderDashboard();
     if (id === 'marcar') return renderMarcar();
     if (id === 'simulacro') return renderSimulacroHub();
-    if (id === 'simulacro-crear') return renderSimulacroCrear();
-    if (id === 'simulacro-importar') return renderSimulacroImportar();
+    if (id === 'simulacro-crear') {
+      if (!canManageSimulacroListas()) return renderSimulacroLista();
+      return renderSimulacroCrear();
+    }
+    if (id === 'simulacro-importar') {
+      if (!canManageSimulacroListas()) return renderSimulacroLista();
+      return renderSimulacroImportar();
+    }
+    if (id === 'simulacro-puntajes-importar') {
+      if (!canManageSimulacroListas()) return renderSimulacroPuntajes();
+      return renderSimulacroPuntajesImportar();
+    }
+    if (id === 'simulacro-puntajes') return renderSimulacroPuntajes();
     if (id === 'simulacro-lista') return renderSimulacroLista();
     if (id === 'mis-asistencias') return renderMisAsistencias();
     if (id === 'reportes') return renderReportes();
@@ -3239,7 +3258,10 @@
               </select>
             </div>
             <p style="margin:0 0 4px;font-size:14px;color:#555">Fecha: ${escapeHtml(sesion.fecha || '-')}</p>
-            <p style="margin:0;font-size:14px;color:#555">Grupo: ${escapeHtml(sesion.grupo_label || sesion.aula_nombre || '-')}</p>
+            ${sesionEsSimulacro(sesion) || String(sesion.grupo_label || '').toLowerCase() === 'simulacro'
+              ? '<p style="margin:0 0 4px;font-size:14px;color:#555">Grupo: Simulacro</p>'
+                + '<p style="margin:0;font-size:14px;color:#555">Aula f\u00edsica: ' + escapeHtml(aulaFisicaCode({ nombre: sesion.aula_nombre || sesion.aula_fisica_nombre || '' }) || '-') + '</p>'
+              : '<p style="margin:0;font-size:14px;color:#555">Grupo: ' + escapeHtml(sesion.grupo_label || sesion.aula_nombre || '-') + '</p>'}
           </div>
         </div>
         <h4 style="margin:0 0 8px;font-size:15px;font-weight:600;color:#333">Lista de alumnos <span style="font-weight:400;color:#777;font-size:13px">(${editItemsFull.length} alumnos)</span></h4>
@@ -3269,6 +3291,7 @@
                 <th style="padding:10px;text-align:left;border-bottom:2px solid #ddd">Apellidos</th>
                 <th style="padding:10px;text-align:left;border-bottom:2px solid #ddd">CI</th>
                 <th style="padding:10px;text-align:center;border-bottom:2px solid #ddd">Asistió</th>
+                ${sesionEsSimulacro(sesion) ? '<th style="padding:10px;text-align:center;border-bottom:2px solid #ddd" title="Editable">Hora entrega</th>' : ''}
                 <th style="padding:10px;text-align:left;border-bottom:2px solid #ddd">Observación</th>
               </tr>
             </thead>
@@ -3279,6 +3302,7 @@
       
       const tableWrap = bodyEl.querySelector('#nc-asis-historial-tbody');
       const tableBody = tableWrap ? tableWrap.querySelector('tbody') : null;
+      const editEsSim = sesionEsSimulacro(sesion);
 
       function renderEditRows() {
         if (!tableBody) return;
@@ -3303,6 +3327,7 @@
         tableBody.innerHTML = displayList.map(it => {
           const asistioId = `nc-asis-edit-toggle-${it.id > 0 ? it.id : 'n' + it.alumno_id}`;
           const asistioChecked = it.asistio === 1 || it.asistio === true || it.asistio === '1';
+          const horaVal = asistioChecked ? horaInputValue(it.hora_registro) : '';
           return `
             <tr data-edit-key="${it.id > 0 ? it.id : 'new-' + it.alumno_id}" data-item-id="${it.id}" data-alumno-id="${it.alumno_id}" style="border-bottom:1px solid #eee">
               <td style="padding:10px">${escapeHtml(it.alumno_nombres || '')}</td>
@@ -3314,6 +3339,11 @@
                   <span class="nc-toggle-slider"></span>
                 </label>
               </td>
+              ${editEsSim ? `<td class="nc-asis-edit-hora" style="padding:10px;text-align:center;white-space:nowrap">${
+                asistioChecked
+                  ? `<input type="time" class="nc-asis-edit-hora-inp" data-item-id="${it.id}" data-alumno-id="${it.alumno_id}" value="${escapeHtml(horaVal)}" title="Editable: corregí o cargá la hora de entrega" style="width:118px;padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-variant-numeric:tabular-nums" />`
+                  : '<span style="color:#aaa">—</span>'
+              }</td>` : ''}
               <td style="padding:10px">
                 <input type="text" class="nc-asis-edit-obs" data-item-id="${it.id}" data-alumno-id="${it.alumno_id}" value="${escapeHtml(it.observacion || '')}" style="width:100%;max-width:180px;padding:6px;border:1px solid #ddd;border-radius:4px" />
               </td>
@@ -3326,13 +3356,49 @@
           const aid = Number(alumnoId);
           return editItemsFull.find(x => (id > 0 && Number(x.id) === id) || (Number(x.id) === 0 && Number(x.alumno_id) === aid));
         }
+        function bindEditHoraInput(inp) {
+          const apply = () => {
+            const it = findEditItem(inp.dataset.itemId, inp.dataset.alumnoId);
+            if (!it || !(it.asistio === true || it.asistio === 1 || it.asistio === '1')) return;
+            const norm = normalizeHoraInput(inp.value);
+            if (!norm) {
+              const fallback = paraguayNowTime();
+              it.hora_registro = fallback;
+              inp.value = horaInputValue(fallback);
+            } else {
+              it.hora_registro = norm;
+              inp.value = horaInputValue(norm);
+            }
+          };
+          inp.onchange = apply;
+          inp.onblur = apply;
+        }
         tableBody.querySelectorAll('input[type="checkbox"][data-item-id]').forEach(toggle => {
           toggle.onchange = function () {
             const it = findEditItem(toggle.dataset.itemId, toggle.dataset.alumnoId);
-            if (it) it.asistio = toggle.checked;
+            if (it) {
+              it.asistio = toggle.checked;
+              if (editEsSim) {
+                // Desmarcar borra hora; remarcar propone hora actual (editable).
+                it.hora_registro = toggle.checked ? paraguayNowTime() : '';
+                const row = toggle.closest('tr');
+                const horaCell = row && row.querySelector('.nc-asis-edit-hora');
+                if (horaCell) {
+                  if (toggle.checked) {
+                    const hv = horaInputValue(it.hora_registro);
+                    horaCell.innerHTML = `<input type="time" class="nc-asis-edit-hora-inp" data-item-id="${it.id}" data-alumno-id="${it.alumno_id}" value="${escapeHtml(hv)}" title="Editable: corregí o cargá la hora de entrega" style="width:118px;padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-variant-numeric:tabular-nums" />`;
+                    const horaInp = horaCell.querySelector('.nc-asis-edit-hora-inp');
+                    if (horaInp) bindEditHoraInput(horaInp);
+                  } else {
+                    horaCell.innerHTML = '<span style="color:#aaa">—</span>';
+                  }
+                }
+              }
+            }
             if (editSortBy === 'presentes' || editSortBy === 'ausentes') renderEditRows();
           };
         });
+        tableBody.querySelectorAll('.nc-asis-edit-hora-inp').forEach(bindEditHoraInput);
   
         tableBody.querySelectorAll('.nc-asis-edit-obs').forEach(inp => {
           inp.oninput = () => {
@@ -3437,6 +3503,9 @@
         materia_id: sesion.materia_id,
         materia_nombre: sesion.materia_nombre,
         aula_nombre: sesion.aula_nombre,
+        aula_fisica_nombre: sesion.aula_fisica_nombre || sesion.aula_nombre,
+        es_simulacro: sesionEsSimulacro(sesion) ? 1 : 0,
+        simulacro_id: sesion.simulacro_id,
         grupo_label: sesionEsSimulacro(sesion) ? 'Simulacro' : (sesion.grupo_nombre || sesion.aula_nombre || '-'),
         docente_encargado_id: sesion.docente_encargado_id,
         docente_encargado_nombre: sesion.docente_encargado_nombre
@@ -3446,7 +3515,8 @@
         ...i,
         id: Number(i.id) || 0,
         alumno_id: Number(i.alumno_id) || 0,
-        asistio: i.asistio === 1 || i.asistio === true || i.asistio === '1'
+        asistio: i.asistio === 1 || i.asistio === true || i.asistio === '1',
+        hora_registro: i.hora_registro || '',
       }));
       editItems = [];
       const materiaId = sesion.materia_id;
@@ -3484,12 +3554,19 @@
         alert('No hay datos de asistencia para guardar.');
         return;
       }
-      const itemsPayload = editItemsFull.map(i => ({
-        id: Number(i.id) || 0,
-        alumno_id: Number(i.alumno_id) || 0,
-        asistio: (i.asistio === true || i.asistio === 1 || i.asistio === '1') ? 1 : 0,
-        observacion: (i.observacion != null ? i.observacion : '') + ''
-      }));
+      const itemsPayload = editItemsFull.map(i => {
+        const presente = (i.asistio === true || i.asistio === 1 || i.asistio === '1');
+        const row = {
+          id: Number(i.id) || 0,
+          alumno_id: Number(i.alumno_id) || 0,
+          asistio: presente ? 1 : 0,
+          observacion: (i.observacion != null ? i.observacion : '') + '',
+        };
+        if (editSesionInfo && sesionEsSimulacro(editSesionInfo)) {
+          row.hora_registro = presente ? (i.hora_registro || paraguayNowTime()) : null;
+        }
+        return row;
+      });
       const materiaSel = modal.querySelector('#nc-asis-edit-materia');
       const docenteSel = modal.querySelector('#nc-asis-edit-docente');
       const materia_id = materiaSel && materiaSel.value ? Number(materiaSel.value) : null;
@@ -3533,47 +3610,169 @@
     }, { loadingText: 'Guardando...' });
   }
 
+  /**
+   * Desplegable multi-select con checkboxes.
+   * @returns {{ el: HTMLElement, getValues: () => number[], setValues: (ids:number[]) => void, setOptions: (opts:Array,{keepSelection?:boolean}) => void }}
+   */
+  function createMultiCheckSelect(cfg) {
+    const id = cfg.id || ('nc-ms-' + Math.random().toString(36).slice(2, 8));
+    const allLabel = cfg.allLabel || 'Todas';
+    let options = Array.isArray(cfg.options) ? cfg.options.slice() : [];
+    let selected = new Set();
+    let open = false;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'nc-field nc-multi-check';
+    wrap.style.cssText = 'flex:1;min-width:180px;position:relative';
+    wrap.innerHTML = `
+      <label style="display:block;margin-bottom:6px;font-weight:600">${escapeHtml(cfg.label || '')}</label>
+      <button type="button" class="nc-multi-check-btn" id="${id}-btn" aria-haspopup="listbox" aria-expanded="false"
+        style="width:100%;padding:8px 10px;border:1px solid #ddd;border-radius:4px;background:#fff;text-align:left;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font:inherit;color:#222">
+        <span class="nc-multi-check-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(allLabel)}</span>
+        <span style="opacity:.55;flex-shrink:0">▾</span>
+      </button>
+      <div class="nc-multi-check-panel" id="${id}-panel" hidden
+        style="position:absolute;z-index:40;left:0;right:0;top:100%;margin-top:4px;background:#fff;border:1px solid #ddd;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto;padding:6px 0">
+      </div>
+    `;
+
+    const btn = wrap.querySelector('.nc-multi-check-btn');
+    const labelEl = wrap.querySelector('.nc-multi-check-label');
+    const panel = wrap.querySelector('.nc-multi-check-panel');
+
+    function syncLabel() {
+      const ids = Array.from(selected);
+      if (!ids.length) {
+        labelEl.textContent = allLabel;
+        return;
+      }
+      if (ids.length === 1) {
+        const opt = options.find(o => Number(o.id) === ids[0]);
+        labelEl.textContent = opt ? String(opt.nombre || opt.label || ids[0]) : String(ids[0]);
+        return;
+      }
+      labelEl.textContent = ids.length + ' seleccionados';
+    }
+
+    function renderPanel() {
+      const rows = [
+        `<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid #f0f0f0">
+          <input type="checkbox" class="nc-multi-check-all" ${selected.size === 0 ? 'checked' : ''} />
+          <span>${escapeHtml(allLabel)}</span>
+        </label>`,
+      ];
+      options.forEach(o => {
+        const oid = Number(o.id);
+        if (!oid) return;
+        const checked = selected.has(oid) ? 'checked' : '';
+        rows.push(`<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px">
+          <input type="checkbox" class="nc-multi-check-item" value="${oid}" ${checked} />
+          <span>${escapeHtml(o.nombre || o.label || String(oid))}</span>
+        </label>`);
+      });
+      panel.innerHTML = rows.join('');
+      const allCb = panel.querySelector('.nc-multi-check-all');
+      if (allCb) {
+        allCb.onchange = () => {
+          if (allCb.checked) {
+            selected = new Set();
+            renderPanel();
+            syncLabel();
+            if (typeof cfg.onChange === 'function') cfg.onChange(getValues());
+          } else {
+            allCb.checked = true;
+          }
+        };
+      }
+      panel.querySelectorAll('.nc-multi-check-item').forEach(cb => {
+        cb.onchange = () => {
+          const v = Number(cb.value);
+          if (cb.checked) selected.add(v);
+          else selected.delete(v);
+          renderPanel();
+          syncLabel();
+          if (typeof cfg.onChange === 'function') cfg.onChange(getValues());
+        };
+      });
+    }
+
+    function setOpen(next) {
+      open = !!next;
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      setOpen(!open);
+    };
+    panel.onclick = (e) => e.stopPropagation();
+
+    function onDocClick(e) {
+      if (!wrap.contains(e.target)) setOpen(false);
+    }
+    document.addEventListener('click', onDocClick);
+
+    function getValues() {
+      return Array.from(selected);
+    }
+
+    function setValues(ids) {
+      selected = new Set((ids || []).map(Number).filter(n => n > 0));
+      renderPanel();
+      syncLabel();
+    }
+
+    function setOptions(nextOpts, opts) {
+      options = Array.isArray(nextOpts) ? nextOpts.slice() : [];
+      const keep = !(opts && opts.keepSelection === false);
+      if (keep) {
+        const valid = new Set(options.map(o => Number(o.id)).filter(Boolean));
+        selected = new Set(Array.from(selected).filter(idVal => valid.has(idVal)));
+      } else {
+        selected = new Set();
+      }
+      renderPanel();
+      syncLabel();
+    }
+
+    renderPanel();
+    syncLabel();
+
+    wrap._ncMultiDestroy = () => document.removeEventListener('click', onDocClick);
+
+    return { el: wrap, getValues, setValues, setOptions, syncLabel };
+  }
+
   // ---------- Lista de alumnos (asistencia) ----------
   async function renderListaAlumnos() {
     contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
     await getPermissions();
     const canEdit = canManageStudents();
-    let aulas = [], cursos = [], materias = [];
+    let aulas = [], cursos = [], materias = [], facultades = [], carreras = [];
     try {
-      const [aulasRes, cursosRes, matRes] = await Promise.all([
+      const [aulasRes, cursosRes, matRes, facRes, carRes] = await Promise.all([
         api('/aulas'),
         api('/cursos'),
         api('/materias?activo=1'),
+        api('/facultades'),
+        api('/carreras'),
       ]);
       aulas = Array.isArray(aulasRes) ? aulasRes : (aulasRes && aulasRes.items ? aulasRes.items : []);
       cursos = Array.isArray(cursosRes) ? cursosRes : (cursosRes && cursosRes.items ? cursosRes.items : []);
       materias = (matRes && matRes.items) ? matRes.items : [];
+      facultades = Array.isArray(facRes) ? facRes : (facRes && facRes.items ? facRes.items : []);
+      carreras = Array.isArray(carRes) ? carRes : (carRes && carRes.items ? carRes.items : []);
     } catch (_) {}
     contentEl.innerHTML = `
       <div class="nc-card">
         <h3 style="margin:0 0 14px">Lista de alumnos (asistencia)</h3>
-        <div class="nc-row nc-row-wrap" style="margin-bottom:16px;gap:12px;align-items:flex-end">
-          <div class="nc-field" style="flex:1;min-width:180px">
-            <label style="display:block;margin-bottom:6px;font-weight:600">Grupo</label>
-            <select id="nc-asis-list-aula" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px">
-              <option value="">Todas</option>
-              ${aulas.map(a => '<option value="' + a.id + '">' + escapeHtml(a.nombre) + '</option>').join('')}
-            </select>
-          </div>
-          <div class="nc-field" style="flex:1;min-width:180px">
-            <label style="display:block;margin-bottom:6px;font-weight:600">Curso</label>
-            <select id="nc-asis-list-curso" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px">
-              <option value="">Todos</option>
-              ${cursos.map(c => '<option value="' + c.id + '">' + escapeHtml(c.nombre) + '</option>').join('')}
-            </select>
-          </div>
-          <div class="nc-field" style="flex:1;min-width:180px">
-            <label style="display:block;margin-bottom:6px;font-weight:600">Materia</label>
-            <select id="nc-asis-list-materia" style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px">
-              <option value="">Todas</option>
-              ${materias.map(m => '<option value="' + m.id + '">' + escapeHtml(m.nombre) + '</option>').join('')}
-            </select>
-          </div>
+        <div class="nc-row nc-row-wrap" id="nc-asis-list-filters" style="margin-bottom:16px;gap:12px;align-items:flex-end">
+          <div id="nc-asis-list-aula-slot" style="flex:1;min-width:180px"></div>
+          <div id="nc-asis-list-curso-slot" style="flex:1;min-width:180px"></div>
+          <div id="nc-asis-list-facultad-slot" style="flex:1;min-width:180px"></div>
+          <div id="nc-asis-list-carrera-slot" style="flex:1;min-width:180px"></div>
+          <div id="nc-asis-list-materia-slot" style="flex:1;min-width:180px"></div>
           <div class="nc-field" style="flex:2;min-width:220px">
             <label style="display:block;margin-bottom:6px;font-weight:600">Buscar por CI, nombre o apellido</label>
             <input type="text" id="nc-asis-list-search" placeholder="Buscar..." style="width:100%;padding:8px;border:1px solid #ddd;border-radius:4px" />
@@ -3651,13 +3850,85 @@
       return nombres[dt.getDay()] || '';
     }
 
+    let filterCtrls = {};
+
+    function appendIdsParam(q, key, ids) {
+      if (!ids || !ids.length) return q;
+      const sep = q ? '&' : '?';
+      return q + sep + key + '=' + encodeURIComponent(ids.join(','));
+    }
+
+    function getListaFilterIds() {
+      return {
+        aula_ids: filterCtrls.aula ? filterCtrls.aula.getValues() : [],
+        curso_ids: filterCtrls.curso ? filterCtrls.curso.getValues() : [],
+        facultad_ids: filterCtrls.facultad ? filterCtrls.facultad.getValues() : [],
+        carrera_ids: filterCtrls.carrera ? filterCtrls.carrera.getValues() : [],
+        materia_ids: filterCtrls.materia ? filterCtrls.materia.getValues() : [],
+      };
+    }
+
+    function mountListaFilters() {
+      const slots = {
+        aula: contentEl.querySelector('#nc-asis-list-aula-slot'),
+        curso: contentEl.querySelector('#nc-asis-list-curso-slot'),
+        facultad: contentEl.querySelector('#nc-asis-list-facultad-slot'),
+        carrera: contentEl.querySelector('#nc-asis-list-carrera-slot'),
+        materia: contentEl.querySelector('#nc-asis-list-materia-slot'),
+      };
+      const onFilterChange = () => { loadLista(); };
+      filterCtrls.aula = createMultiCheckSelect({
+        id: 'nc-asis-list-aula',
+        label: 'Grupo',
+        allLabel: 'Todas',
+        options: aulas,
+        onChange: onFilterChange,
+      });
+      filterCtrls.curso = createMultiCheckSelect({
+        id: 'nc-asis-list-curso',
+        label: 'Curso',
+        allLabel: 'Todos',
+        options: cursos,
+        onChange: onFilterChange,
+      });
+      filterCtrls.facultad = createMultiCheckSelect({
+        id: 'nc-asis-list-facultad',
+        label: 'Facultad',
+        allLabel: 'Todas',
+        options: facultades,
+        onChange: async (facIds) => {
+          await refreshCarrerasLista(facIds);
+          loadLista();
+        },
+      });
+      filterCtrls.carrera = createMultiCheckSelect({
+        id: 'nc-asis-list-carrera',
+        label: 'Carrera',
+        allLabel: 'Todas',
+        options: carreras,
+        onChange: onFilterChange,
+      });
+      filterCtrls.materia = createMultiCheckSelect({
+        id: 'nc-asis-list-materia',
+        label: 'Materia',
+        allLabel: 'Todas',
+        options: materias,
+        onChange: onFilterChange,
+      });
+      if (slots.aula) { slots.aula.replaceWith(filterCtrls.aula.el); }
+      if (slots.curso) { slots.curso.replaceWith(filterCtrls.curso.el); }
+      if (slots.facultad) { slots.facultad.replaceWith(filterCtrls.facultad.el); }
+      if (slots.carrera) { slots.carrera.replaceWith(filterCtrls.carrera.el); }
+      if (slots.materia) { slots.materia.replaceWith(filterCtrls.materia.el); }
+    }
+
     async function exportListaAsistenciasCsv() {
       if (!allItems.length) {
         alert('No hay alumnos para exportar. Primero aplique filtros y cargue la lista.');
         return;
       }
-      const materiaIdRaw = (contentEl.querySelector('#nc-asis-list-materia') || {}).value || '';
-      const materiaId = Number(materiaIdRaw) || 0;
+      const materiaIds = (filterCtrls.materia ? filterCtrls.materia.getValues() : []).map(Number).filter(Boolean);
+      const materiaSet = materiaIds.length ? new Set(materiaIds) : null;
       const fechaDesde = (contentEl.querySelector('#nc-asis-list-fecha-desde') || {}).value || '';
       const fechaHasta = (contentEl.querySelector('#nc-asis-list-fecha-hasta') || {}).value || '';
       if (fechaDesde && fechaHasta && fechaDesde > fechaHasta) {
@@ -3688,7 +3959,7 @@
         batchResults.forEach(({ alumnoId, items }) => {
           if (!rowsByAlumnoId[alumnoId]) rowsByAlumnoId[alumnoId] = {};
           items.forEach(it => {
-            if (materiaId && Number(it.materia_id || 0) !== materiaId) return;
+            if (materiaSet && !materiaSet.has(Number(it.materia_id || 0))) return;
             const sesionId = Number(it.asistencia_id || 0);
             const fecha = String(it.fecha || '').trim();
             const materia = String(it.materia_nombre || 'Materia').trim();
@@ -3729,7 +4000,10 @@
         csvRows.push([ci, alumnoNombre, grupo, ...marks]);
       });
 
-      const aulaNombre = (contentEl.querySelector('#nc-asis-list-aula option:checked') || {}).textContent || 'todos';
+      const aulaIds = filterCtrls.aula ? filterCtrls.aula.getValues() : [];
+      const aulaNombre = aulaIds.length === 1
+        ? ((aulas.find(a => Number(a.id) === Number(aulaIds[0])) || {}).nombre || 'grupo')
+        : (aulaIds.length ? 'varios-grupos' : 'todos');
       const fechaHoy = new Date().toISOString().slice(0, 10);
       const rangoTxt = (fechaDesde || fechaHasta) ? ('-' + (fechaDesde || 'inicio') + '_a_' + (fechaHasta || 'hoy')) : '';
       const filename = 'asistencias-lista-alumnos-' + String(aulaNombre).trim().replace(/\s+/g, '-').toLowerCase() + rangoTxt + '-' + fechaHoy + '.csv';
@@ -3741,9 +4015,7 @@
         alert('No hay alumnos para exportar. Primero aplique filtros y cargue la lista.');
         return;
       }
-      const aula_id = (contentEl.querySelector('#nc-asis-list-aula') || {}).value || '';
-      const curso_id = (contentEl.querySelector('#nc-asis-list-curso') || {}).value || '';
-      const materia_id = (contentEl.querySelector('#nc-asis-list-materia') || {}).value || '';
+      const ids = getListaFilterIds();
       const search = (contentEl.querySelector('#nc-asis-list-search') || {}).value || '';
       const fechaDesde = (contentEl.querySelector('#nc-asis-list-fecha-desde') || {}).value || '';
       const fechaHasta = (contentEl.querySelector('#nc-asis-list-fecha-hasta') || {}).value || '';
@@ -3752,9 +4024,11 @@
         return;
       }
       let q = 'nc_ts=' + Date.now();
-      if (aula_id) q += '&aula_id=' + encodeURIComponent(aula_id);
-      if (curso_id) q += '&curso_id=' + encodeURIComponent(curso_id);
-      if (materia_id) q += '&materia_id=' + encodeURIComponent(materia_id);
+      if (ids.aula_ids.length) q += '&aula_ids=' + encodeURIComponent(ids.aula_ids.join(','));
+      if (ids.curso_ids.length) q += '&curso_ids=' + encodeURIComponent(ids.curso_ids.join(','));
+      if (ids.facultad_ids.length) q += '&facultad_ids=' + encodeURIComponent(ids.facultad_ids.join(','));
+      if (ids.carrera_ids.length) q += '&carrera_ids=' + encodeURIComponent(ids.carrera_ids.join(','));
+      if (ids.materia_ids.length) q += '&materia_ids=' + encodeURIComponent(ids.materia_ids.join(','));
       if (search) q += '&search=' + encodeURIComponent(search);
       if (fechaDesde) q += '&fecha_desde=' + encodeURIComponent(fechaDesde);
       if (fechaHasta) q += '&fecha_hasta=' + encodeURIComponent(fechaHasta);
@@ -3790,10 +4064,26 @@
       }
     }
     
+    async function refreshCarrerasLista(facIds) {
+      if (!filterCtrls.carrera) return;
+      const ids = Array.isArray(facIds) ? facIds.map(Number).filter(Boolean) : [];
+      let list = carreras;
+      if (ids.length === 1) {
+        try {
+          const rows = await api('/carreras?facultad_id=' + encodeURIComponent(ids[0]));
+          list = Array.isArray(rows) ? rows : (rows && Array.isArray(rows.items) ? rows.items : []);
+        } catch (_) {
+          list = carreras.filter(c => Number(c.facultad_id) === ids[0]);
+        }
+      } else if (ids.length > 1) {
+        const set = new Set(ids);
+        list = carreras.filter(c => set.has(Number(c.facultad_id)));
+      }
+      filterCtrls.carrera.setOptions(list, { keepSelection: true });
+    }
+
     async function loadLista() {
-      const aula_id = contentEl.querySelector('#nc-asis-list-aula').value;
-      const curso_id = contentEl.querySelector('#nc-asis-list-curso').value;
-      const materia_id = contentEl.querySelector('#nc-asis-list-materia').value;
+      const ids = getListaFilterIds();
       const search = (contentEl.querySelector('#nc-asis-list-search') || {}).value || '';
       const fechaDesde = (contentEl.querySelector('#nc-asis-list-fecha-desde') || {}).value || '';
       const fechaHasta = (contentEl.querySelector('#nc-asis-list-fecha-hasta') || {}).value || '';
@@ -3802,9 +4092,11 @@
         return;
       }
       let q = '';
-      if (aula_id) q += '?aula_id=' + encodeURIComponent(aula_id);
-      if (curso_id) q += (q ? '&' : '?') + 'curso_id=' + encodeURIComponent(curso_id);
-      if (materia_id) q += (q ? '&' : '?') + 'materia_id=' + encodeURIComponent(materia_id);
+      q = appendIdsParam(q, 'aula_ids', ids.aula_ids);
+      q = appendIdsParam(q, 'curso_ids', ids.curso_ids);
+      q = appendIdsParam(q, 'facultad_ids', ids.facultad_ids);
+      q = appendIdsParam(q, 'carrera_ids', ids.carrera_ids);
+      q = appendIdsParam(q, 'materia_ids', ids.materia_ids);
       if (search) q += (q ? '&' : '?') + 'search=' + encodeURIComponent(search);
       if (fechaDesde) q += (q ? '&' : '?') + 'fecha_desde=' + encodeURIComponent(fechaDesde);
       if (fechaHasta) q += (q ? '&' : '?') + 'fecha_hasta=' + encodeURIComponent(fechaHasta);
@@ -3935,7 +4227,7 @@
         <option value="pct-desc">% asistencia (mayor a menor)</option>
       </select>
     `;
-    const filtersRow = contentEl.querySelector('.nc-card .nc-row.nc-row-wrap');
+    const filtersRow = contentEl.querySelector('#nc-asis-list-filters');
     if (filtersRow) {
       filtersRow.appendChild(sortWrapper);
     }
@@ -3971,6 +4263,8 @@
       }
     });
 
+    mountListaFilters();
+
     const btnListaBuscar = contentEl.querySelector('#nc-asis-list-buscar');
     btnListaBuscar.onclick = withButtonLock(btnListaBuscar, loadLista, { loadingText: 'Buscando...' });
     const btnExportCsv = contentEl.querySelector('#nc-asis-list-export-csv');
@@ -3981,9 +4275,6 @@
     if (btnExportXlsx) {
       btnExportXlsx.onclick = withButtonLock(btnExportXlsx, exportListaAsistenciasXlsx, { loadingText: 'Exportando...' });
     }
-    contentEl.querySelector('#nc-asis-list-aula').onchange = loadLista;
-    contentEl.querySelector('#nc-asis-list-curso').onchange = loadLista;
-    contentEl.querySelector('#nc-asis-list-materia').onchange = loadLista;
     const fechaDesdeEl = contentEl.querySelector('#nc-asis-list-fecha-desde');
     const fechaHastaEl = contentEl.querySelector('#nc-asis-list-fecha-hasta');
     if (fechaDesdeEl) fechaDesdeEl.onchange = loadLista;
@@ -4441,18 +4732,1283 @@
       + action + '</div>';
   }
 
+  const SIM_PUNT_CODES = ['GUA', 'CAS', 'EST', 'MAT', 'FIS', 'INO', 'ORG', 'BIO', 'ANA'];
+  let simPuntajesFechaPref = '';
+
+  function simPuntNorm(s) {
+    return String(s || '').toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ').trim();
+  }
+
+  function simPuntMateriaCode(nombre) {
+    const n = simPuntNorm(nombre);
+    const compact = n.replace(/ /g, '');
+    const map = {
+      gua: 'GUA', guarani: 'GUA',
+      cas: 'CAS', castellano: 'CAS',
+      est: 'EST', estudiosparaguayos: 'EST',
+      mat: 'MAT', matematica: 'MAT',
+      fis: 'FIS', fisica: 'FIS',
+      ino: 'INO', ind: 'INO', quimicainorganica: 'INO',
+      org: 'ORG', quimicaorganica: 'ORG',
+      bio: 'BIO', biologia: 'BIO',
+      ana: 'ANA', anatomia: 'ANA',
+    };
+    if (map[compact]) return map[compact];
+    if (n.indexOf('guaran') >= 0) return 'GUA';
+    if (n.indexOf('castell') >= 0) return 'CAS';
+    if (n.indexOf('estudios') >= 0) return 'EST';
+    if (n.indexOf('mate') >= 0) return 'MAT';
+    if (n.indexOf('fis') >= 0) return 'FIS';
+    if (n.indexOf('inorgan') >= 0) return 'INO';
+    if (n.indexOf('organ') >= 0 && n.indexOf('quim') >= 0) return 'ORG';
+    if (n.indexOf('bio') >= 0) return 'BIO';
+    if (n.indexOf('anato') >= 0) return 'ANA';
+    return '';
+  }
+
+  function simPuntBloqueFromNombre(nombre) {
+    const m = String(nombre || '').match(/bloque\s*([12])/i);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function simPuntNombreExamen(fecha, bloque) {
+    return 'Simulacro ' + fecha + ' \u00b7 Bloque ' + bloque;
+  }
+
+  function simPuntLabelExamen(e) {
+    const fecha = (e && e.fecha) || '';
+    const bloque = simPuntBloqueFromNombre(e && e.nombre);
+    if (bloque) return 'Simulacro \u00b7 ' + fecha + ' \u00b7 Bloque ' + bloque;
+    return 'Simulacro \u00b7 ' + fecha;
+  }
+
+  function isSimulacroExamenNombre(nombre) {
+    const n = String(nombre || '').trim().toLowerCase();
+    return n.indexOf('simulacro') === 0 || n === 'simulacro';
+  }
+
+  /** Pivot GET /puntajes → filas alumno×examen con columnas GUA…ANA + total. */
+  function simPuntPivotRows(items) {
+    const map = {};
+    (items || []).forEach(p => {
+      const eid = String(p.examen_id || '');
+      const aid = String(p.alumno_id || '');
+      if (!eid || !aid) return;
+      const key = eid + '_' + aid;
+      if (!map[key]) {
+        const scores = {};
+        SIM_PUNT_CODES.forEach(c => { scores[c] = null; });
+        const examenNombre = p.examen_nombre || '';
+        map[key] = {
+          examen_id: Number(p.examen_id) || 0,
+          examen_nombre: examenNombre,
+          examen_fecha: p.examen_fecha || '',
+          bloque: simPuntBloqueFromNombre(examenNombre),
+          alumno_id: Number(p.alumno_id) || 0,
+          alumno_nombre: ((p.alumno_apellidos || '') + ', ' + (p.alumno_nombres || '')).replace(/^,\s*|,\s*$/g, '').trim()
+            || ((p.alumno_nombres || '') + ' ' + (p.alumno_apellidos || '')).trim(),
+          alumno_ci: p.alumno_ci || '',
+          scores: scores,
+          total: 0,
+          rank: 0,
+          prevRank: null,
+          cambio: '',
+        };
+      }
+      const code = simPuntMateriaCode(p.materia_nombre || '');
+      const val = parseFloat(p.puntaje);
+      const num = Number.isFinite(val) ? val : 0;
+      if (code && SIM_PUNT_CODES.indexOf(code) >= 0) {
+        map[key].scores[code] = (map[key].scores[code] == null ? 0 : map[key].scores[code]) + num;
+      }
+      map[key].total += num;
+    });
+    return Object.values(map);
+  }
+
+  /**
+   * Rank por examen (fecha+bloque) y Cambio ↑↓= vs el examen anterior
+   * del mismo bloque (día anterior con Bloque 1 o 2).
+   */
+  function simPuntApplyRanking(rows) {
+    const byExam = {};
+    rows.forEach(r => {
+      const eid = String(r.examen_id || '');
+      if (!byExam[eid]) byExam[eid] = [];
+      byExam[eid].push(r);
+    });
+    Object.keys(byExam).forEach(eid => {
+      const list = byExam[eid].slice().sort((a, b) => {
+        if (b.total !== a.total) return b.total - a.total;
+        return String(a.alumno_nombre || '').localeCompare(String(b.alumno_nombre || ''));
+      });
+      let lastTotal = null;
+      let lastRank = 0;
+      list.forEach((r, i) => {
+        const rank = (lastTotal !== null && r.total === lastTotal) ? lastRank : (i + 1);
+        r.rank = rank;
+        lastTotal = r.total;
+        lastRank = rank;
+      });
+    });
+
+    // Clave fecha|bloque → mapa alumno_id → rank (un examen por clave)
+    const examsMeta = {};
+    rows.forEach(r => {
+      const f = String(r.examen_fecha || '');
+      const b = Number(r.bloque) || 0;
+      const key = f + '|' + b;
+      if (!examsMeta[key]) {
+        examsMeta[key] = { fecha: f, bloque: b, ranks: {} };
+      }
+      examsMeta[key].ranks[String(r.alumno_id)] = r.rank;
+    });
+    const keysByBloque = {};
+    Object.keys(examsMeta).forEach(k => {
+      const b = String(examsMeta[k].bloque || 0);
+      if (!keysByBloque[b]) keysByBloque[b] = [];
+      keysByBloque[b].push(k);
+    });
+    Object.keys(keysByBloque).forEach(b => {
+      keysByBloque[b].sort((ka, kb) => String(examsMeta[ka].fecha).localeCompare(String(examsMeta[kb].fecha)));
+    });
+
+    rows.forEach(r => {
+      r.prevRank = null;
+      r.cambio = '';
+      const b = Number(r.bloque) || 0;
+      const key = String(r.examen_fecha || '') + '|' + b;
+      const list = keysByBloque[String(b)] || [];
+      const idx = list.indexOf(key);
+      if (idx <= 0) return;
+      const prevKey = list[idx - 1];
+      const prev = examsMeta[prevKey] && examsMeta[prevKey].ranks[String(r.alumno_id)];
+      if (prev == null) return;
+      r.prevRank = prev;
+      if (r.rank < prev) r.cambio = '\u2191';
+      else if (r.rank > prev) r.cambio = '\u2193';
+      else r.cambio = '=';
+    });
+    return rows;
+  }
+
+  function simPuntScoreCell(v) {
+    if (v == null || v === '') return '—';
+    const n = Number(v);
+    if (!Number.isFinite(n)) return '—';
+    return (Math.round(n * 100) / 100).toString();
+  }
+
+  async function renderSimulacroPuntajesImportar() {
+    if (!contentEl) return;
+    await getPermissions();
+    if (!isActiveSub('simulacro-puntajes-importar')) return;
+    if (!canManageSimulacroListas()) {
+      setActiveSub('simulacro-puntajes');
+      return renderSimulacroPuntajes();
+    }
+    const hoy = localDateYMD(new Date());
+    let examenes = [];
+    try {
+      const res = await api('/examenes?tipo=medicina');
+      if (!isActiveSub('simulacro-puntajes-importar')) return;
+      examenes = (res && res.items) ? res.items : [];
+    } catch (_) {
+      examenes = [];
+    }
+
+    const simulacros = examenes.filter(e => isSimulacroExamenNombre(e && e.nombre));
+    simulacros.sort((a, b) => {
+      const fd = String(b.fecha || '').localeCompare(String(a.fecha || ''));
+      if (fd) return fd;
+      return simPuntBloqueFromNombre(a.nombre) - simPuntBloqueFromNombre(b.nombre);
+    });
+
+    function examOptionsHtml(list) {
+      return (list || []).map(e => '<option value="' + e.id + '" data-fecha="' + escapeHtml(e.fecha || '') + '">'
+        + escapeHtml(simPuntLabelExamen(e)) + '</option>').join('');
+    }
+
+    contentEl.innerHTML = '';
+    contentEl.appendChild(simulacroBackBtn('Volver a Simulacro'));
+    const card = el('div', { class: 'nc-card' });
+    card.innerHTML = '<h3 style="margin:0 0 8px">Importar puntajes del d\u00eda</h3>'
+      + '<p style="margin:0 0 16px;font-size:13px;color:#64748b;line-height:1.5;max-width:720px">'
+      + 'Rinden <strong>2 ex\u00e1menes por d\u00eda</strong>: eleg\u00ed tipo, fecha y <strong>Bloque 1 o 2</strong>, '
+      + 'y sub\u00ed el archivo (PDF/Excel/Word) con CI y materias '
+      + '<code>GUA CAS EST MAT FIS INO ORG BIO ANA</code> + Total.</p>'
+      + '<div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;background:#f8fafc;margin-bottom:16px">'
+      + '<div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end">'
+      + '<div class="nc-field"><label>Tipo de examen</label>'
+      + '<select id="nc-sim-pt-tipo" style="padding:8px;min-width:160px;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + '<option value="simulacro" selected>Simulacro</option>'
+      + '</select></div>'
+      + '<div class="nc-field"><label>Fecha</label>'
+      + '<input type="date" id="nc-sim-pt-fecha" value="' + hoy + '" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div class="nc-field"><label>Bloque</label>'
+      + '<select id="nc-sim-pt-bloque" style="padding:8px;min-width:120px;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + '<option value="1">Bloque 1</option>'
+      + '<option value="2">Bloque 2</option>'
+      + '</select></div>'
+      + '</div>'
+      + '<div class="nc-field" style="margin-top:12px"><label>Archivo de resultados</label><br/>'
+      + '<input type="file" id="nc-sim-pt-file" accept=".pdf,.xlsx,.xls,.docx" style="margin-top:6px" /></div>'
+      + '<button type="button" class="nc-btn" id="nc-sim-pt-btn" style="margin-top:14px;padding:10px 16px;background:#c2410c;color:#fff;border:none;border-radius:10px;font-weight:600">Importar puntajes</button>'
+      + '<p id="nc-sim-pt-status" style="margin:10px 0 0;font-size:13px;color:#64748b"></p>'
+      + '</div>'
+      + '<div style="border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin-bottom:16px">'
+      + '<h4 style="margin:0 0 8px;font-size:15px">Reimportar un bloque ya cargado</h4>'
+      + '<p style="margin:0 0 10px;font-size:12px;color:#64748b">Eleg\u00ed fecha + bloque y volv\u00e9 a subir el archivo (reemplaza puntajes de ese bloque).</p>'
+      + '<div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end">'
+      + '<div class="nc-field" style="flex:1;min-width:260px"><label>Simulacro</label>'
+      + '<select id="nc-sim-pt-examen" style="padding:8px;width:100%;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + '<option value="">Seleccione\u2026</option>' + examOptionsHtml(simulacros)
+      + '</select></div>'
+      + '<div class="nc-field"><label>Archivo</label><br/>'
+      + '<input type="file" id="nc-sim-pt-file2" accept=".pdf,.xlsx,.xls,.docx" style="margin-top:6px" /></div>'
+      + '<button type="button" class="nc-btn" id="nc-sim-pt-btn2" style="padding:10px 16px;background:#334155;color:#fff;border:none;border-radius:10px;font-weight:600">Reimportar</button>'
+      + '</div></div>'
+      + '<div style="border:1px solid #fecaca;border-radius:12px;padding:14px 16px;background:#fff7f7">'
+      + '<h4 style="margin:0 0 8px;font-size:15px;color:#991b1b">Eliminar puntajes cargados</h4>'
+      + '<p style="margin:0 0 10px;font-size:12px;color:#7f1d1d">Borra por completo un bloque (examen + todos sus puntajes). No se puede deshacer.</p>'
+      + '<div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end">'
+      + '<div class="nc-field" style="flex:1;min-width:260px"><label>Simulacro a eliminar</label>'
+      + '<select id="nc-sim-pt-del" style="padding:8px;width:100%;border:1px solid #fca5a5;border-radius:8px;background:#fff">'
+      + '<option value="">Seleccione\u2026</option>' + examOptionsHtml(simulacros)
+      + '</select></div>'
+      + '<button type="button" class="nc-btn" id="nc-sim-pt-btn-del" style="padding:10px 16px;background:#b91c1c;color:#fff;border:none;border-radius:10px;font-weight:600">Eliminar completo</button>'
+      + '</div>'
+      + '<p id="nc-sim-pt-del-status" style="margin:10px 0 0;font-size:13px;color:#7f1d1d"></p>'
+      + '</div>';
+    contentEl.appendChild(card);
+
+    function formatImportMsg(data) {
+      let msg = 'Alumnos importados: ' + (data.imported != null ? data.imported : 0);
+      if (data.skipped) msg += '. Omitidos (sin alumno en sistema): ' + data.skipped;
+      const ps = data.pdf_parseo;
+      if (ps && typeof ps === 'object') {
+        msg += '\n\nParseo: p\u00e1ginas ' + (ps.paginas_pdf != null ? ps.paginas_pdf : '?')
+          + ', filas le\u00eddas ' + (ps.filas_parseadas != null ? ps.filas_parseadas : '?')
+          + ', duplicados CI ' + (ps.ci_duplicado != null ? ps.ci_duplicado : 0)
+          + ', l\u00edneas no interpretadas ' + (ps.lineas_sin_parsear != null ? ps.lineas_sin_parsear : '?') + '.';
+      }
+      if (data.errors && data.errors.length) msg += '\n\n' + data.errors.slice(0, 15).join('\n');
+      return msg;
+    }
+
+    async function importIntoExamen(examenId, fileInput) {
+      if (!examenId) { alert('Seleccione un simulacro.'); return null; }
+      if (!fileInput.files || !fileInput.files[0]) { alert('Elija un archivo (PDF/Excel/Word).'); return null; }
+      const fd = new FormData();
+      fd.append('file', fileInput.files[0]);
+      return api('/examenes/' + examenId + '/medicina/pdf/import', { method: 'POST', body: fd });
+    }
+
+    function findSimulacroByFechaBloque(fecha, bloque) {
+      const b = Number(bloque) || 0;
+      const pool = (simulacros && simulacros.length) ? simulacros : (examenes || []).filter(e => isSimulacroExamenNombre(e && e.nombre));
+      return pool.find(e => {
+        if (String(e.fecha || '') !== String(fecha || '')) return false;
+        const eb = simPuntBloqueFromNombre(e.nombre);
+        if (b && eb) return eb === b;
+        // Exámenes viejos sin "Bloque N" en el nombre: solo coinciden si pedimos bloque 1
+        if (b === 1 && !eb) return true;
+        return false;
+      }) || null;
+    }
+
+    const btn = contentEl.querySelector('#nc-sim-pt-btn');
+    const btn2 = contentEl.querySelector('#nc-sim-pt-btn2');
+    const btnDel = contentEl.querySelector('#nc-sim-pt-btn-del');
+    const statusEl = contentEl.querySelector('#nc-sim-pt-status');
+    const delStatus = contentEl.querySelector('#nc-sim-pt-del-status');
+
+    if (btn) {
+      btn.onclick = withButtonLock(btn, async () => {
+        const tipo = (contentEl.querySelector('#nc-sim-pt-tipo').value || '').trim();
+        if (tipo !== 'simulacro') { alert('Seleccion\u00e1 el tipo Simulacro.'); return; }
+        const fecha = (contentEl.querySelector('#nc-sim-pt-fecha').value || '').trim();
+        if (!fecha) { alert('Indic\u00e1 la fecha del d\u00eda.'); return; }
+        const bloque = Number(contentEl.querySelector('#nc-sim-pt-bloque').value || 0);
+        if (bloque !== 1 && bloque !== 2) { alert('Seleccion\u00e1 Bloque 1 o Bloque 2.'); return; }
+        const fileInp = contentEl.querySelector('#nc-sim-pt-file');
+        if (!fileInp.files || !fileInp.files[0]) { alert('Elija un archivo (PDF/Excel/Word).'); return; }
+
+        let id = 0;
+        const existing = findSimulacroByFechaBloque(fecha, bloque);
+        if (existing && existing.id) {
+          id = Number(existing.id);
+          if (statusEl) statusEl.textContent = 'Ya hay Simulacro ' + fecha + ' Bloque ' + bloque + '. Reimportando\u2026';
+        } else {
+          if (statusEl) statusEl.textContent = 'Creando Simulacro Bloque ' + bloque + '\u2026';
+          const fd = new FormData();
+          fd.append('nombre', simPuntNombreExamen(fecha, bloque));
+          fd.append('fecha', fecha);
+          const created = await api('/examenes/medicina/auto-import', { method: 'POST', body: fd });
+          id = created && created.id ? Number(created.id) : 0;
+          if (!id) throw new Error('No se pudo crear el simulacro.');
+          if (statusEl) statusEl.textContent = 'Importando puntajes\u2026';
+        }
+
+        const data = await importIntoExamen(id, fileInp);
+        if (!data) return;
+        if (statusEl) statusEl.textContent = 'Listo. ' + simPuntNombreExamen(fecha, bloque) + '.';
+        alert(formatImportMsg(data));
+        simPuntajesFechaPref = fecha;
+        setActiveSub('simulacro-puntajes');
+        renderSimulacroPuntajes(fecha);
+      }, { loadingText: 'Importando\u2026' });
+    }
+
+    if (btn2) {
+      btn2.onclick = withButtonLock(btn2, async () => {
+        const sel = contentEl.querySelector('#nc-sim-pt-examen');
+        const id = sel && sel.value;
+        const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+        const fecha = opt ? (opt.getAttribute('data-fecha') || '') : '';
+        const data = await importIntoExamen(id, contentEl.querySelector('#nc-sim-pt-file2'));
+        if (!data) return;
+        alert(formatImportMsg(data));
+        if (fecha) simPuntajesFechaPref = fecha;
+        setActiveSub('simulacro-puntajes');
+        renderSimulacroPuntajes(fecha || '');
+      }, { loadingText: 'Importando\u2026' });
+    }
+
+    if (btnDel) {
+      btnDel.onclick = withButtonLock(btnDel, async () => {
+        const sel = contentEl.querySelector('#nc-sim-pt-del');
+        const id = sel && sel.value;
+        const opt = sel && sel.selectedOptions && sel.selectedOptions[0];
+        if (!id) { alert('Seleccion\u00e1 el simulacro a eliminar.'); return; }
+        const label = opt ? (opt.textContent || '').trim() : ('ID ' + id);
+        if (!confirm('¿Eliminar por completo "' + label + '"?\nSe borran todos los puntajes de ese bloque. No se puede deshacer.')) return;
+        if (delStatus) delStatus.textContent = 'Eliminando\u2026';
+        await api('/examenes/' + id, { method: 'DELETE' });
+        if (delStatus) delStatus.textContent = 'Eliminado: ' + label;
+        alert('Se elimin\u00f3: ' + label);
+        // Quitar de ambos selects
+        [contentEl.querySelector('#nc-sim-pt-examen'), contentEl.querySelector('#nc-sim-pt-del')].forEach(s => {
+          if (!s) return;
+          const o = s.querySelector('option[value="' + id + '"]');
+          if (o) o.remove();
+          if (s.value === String(id)) s.value = '';
+        });
+        const idx = simulacros.findIndex(e => String(e.id) === String(id));
+        if (idx >= 0) simulacros.splice(idx, 1);
+      }, { loadingText: 'Eliminando\u2026' });
+    }
+  }
+
+  async function renderSimulacroPuntajes(fechaPref) {
+    if (!contentEl) return;
+    setActiveSub('simulacro-puntajes');
+    const hoy = localDateYMD(new Date());
+    const hace30 = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 29);
+      return localDateYMD(d);
+    })();
+    const pref = (fechaPref || simPuntajesFechaPref || '').trim();
+    simPuntajesFechaPref = pref;
+
+    contentEl.innerHTML = '';
+    contentEl.appendChild(simulacroBackBtn('Volver a Simulacro'));
+    const card = el('div', { class: 'nc-card' });
+    card.innerHTML = '<h3 style="margin:0 0 8px">Puntajes de simulacro</h3>'
+      + '<p style="margin:0 0 14px;font-size:13px;color:#64748b">Resultados por d\u00eda/bloque y <strong>promedios</strong> para estimar el examen real '
+      + '(solo rendidos vs incluyendo no rendidos como 0).</p>'
+      + '<div class="nc-row nc-row-wrap" style="gap:10px;align-items:flex-end;margin-bottom:12px">'
+      + '<div class="nc-field"><label>Desde</label>'
+      + '<input type="date" id="nc-sim-pv-desde" value="' + (pref || hace30) + '" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div class="nc-field"><label>Hasta</label>'
+      + '<input type="date" id="nc-sim-pv-hasta" value="' + (pref || hoy) + '" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div class="nc-field" style="flex:1;min-width:180px"><label>Buscar alumno</label>'
+      + '<input type="text" id="nc-sim-pv-q" placeholder="CI, nombre o apellido" style="padding:8px;width:100%;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div class="nc-field"><label>Orden</label>'
+      + '<select id="nc-sim-pv-order" style="padding:8px;border:1px solid #cbd5e1;border-radius:8px;background:#fff"></select></div>'
+      + '<button type="button" class="nc-btn primary" id="nc-sim-pv-buscar" style="padding:9px 14px">Buscar</button>'
+      + '<button type="button" class="nc-btn" id="nc-sim-pv-export" style="padding:9px 14px;background:#fff;color:#0f172a;border:1px solid #cbd5e1">Exportar CSV</button>'
+      + '</div>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px" id="nc-sim-pv-modes">'
+      + '<button type="button" class="nc-btn nc-sim-pv-mode" data-mode="general" style="padding:6px 12px;border-radius:999px">General</button>'
+      + '<button type="button" class="nc-btn nc-sim-pv-mode" data-mode="dia" style="padding:6px 12px;border-radius:999px">Por d\u00eda</button>'
+      + '<button type="button" class="nc-btn nc-sim-pv-mode" data-mode="materia" style="padding:6px 12px;border-radius:999px">Por materia</button>'
+      + '<button type="button" class="nc-btn nc-sim-pv-mode" data-mode="promedios" style="padding:6px 12px;border-radius:999px">Promedios</button>'
+      + '</div>'
+      + '<div class="nc-row nc-row-wrap" style="gap:10px;align-items:flex-end;margin-bottom:14px">'
+      + '<div class="nc-field" id="nc-sim-pv-dia-wrap" style="display:none"><label>D\u00eda / bloque</label>'
+      + '<select id="nc-sim-pv-dia" style="padding:8px;min-width:260px;border:1px solid #cbd5e1;border-radius:8px;background:#fff"></select></div>'
+      + '<div class="nc-field" id="nc-sim-pv-mat-wrap" style="display:none"><label>Materia</label>'
+      + '<select id="nc-sim-pv-mat" style="padding:8px;min-width:120px;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + SIM_PUNT_CODES.map(c => '<option value="' + c + '">' + c + '</option>').join('')
+      + '</select></div>'
+      + '<div class="nc-field" id="nc-sim-pv-cols-wrap"><label>Mostrar materias</label>'
+      + '<select id="nc-sim-pv-cols" style="padding:8px;min-width:140px;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + '<option value="">Todas</option>'
+      + SIM_PUNT_CODES.map(c => '<option value="' + c + '">Solo ' + c + '</option>').join('')
+      + '</select></div>'
+      + '<p id="nc-sim-pv-prom-hint" style="display:none;margin:0;font-size:12px;color:#64748b;max-width:640px;line-height:1.45">'
+      + '<strong>Prom. rendidos</strong> = suma de totales / ex\u00e1menes que rindi\u00f3. '
+      + '<strong>Prom. c/ no rendidos</strong> = misma suma / todos los bloques del rango (los que faltan cuentan 0).</p>'
+      + '</div>'
+      + '<div id="nc-sim-pv-table" style="overflow:auto;max-height:70vh;border:1px solid #e2e8f0;border-radius:10px">'
+      + '<p style="margin:14px;color:#94a3b8;font-size:13px">Cargando\u2026</p></div>';
+    contentEl.appendChild(card);
+
+    const state = {
+      mode: pref ? 'dia' : 'general',
+      rows: [],
+      examenes: [], // { id, fecha, bloque, label }
+    };
+
+    function syncOrderOptions() {
+      const sel = contentEl.querySelector('#nc-sim-pv-order');
+      if (!sel) return;
+      const prev = sel.value;
+      if (state.mode === 'promedios') {
+        sel.innerHTML = ''
+          + '<option value="prom_t_desc">Prom. c/ no rendidos mayor a menor</option>'
+          + '<option value="prom_t_asc">Prom. c/ no rendidos menor a mayor</option>'
+          + '<option value="prom_r_desc">Prom. rendidos mayor a menor</option>'
+          + '<option value="prom_r_asc">Prom. rendidos menor a mayor</option>'
+          + '<option value="alumno_asc">Alumno A-Z</option>'
+          + '<option value="alumno_desc">Alumno Z-A</option>';
+        sel.value = (prev && sel.querySelector('option[value="' + prev + '"]')) ? prev : 'prom_t_desc';
+      } else {
+        sel.innerHTML = ''
+          + '<option value="total_desc">Total mayor a menor</option>'
+          + '<option value="total_asc">Total menor a mayor</option>'
+          + '<option value="alumno_asc">Alumno A-Z</option>'
+          + '<option value="alumno_desc">Alumno Z-A</option>';
+        sel.value = (prev && sel.querySelector('option[value="' + prev + '"]')) ? prev : 'total_desc';
+      }
+    }
+
+    function updateModeButtons() {
+      contentEl.querySelectorAll('.nc-sim-pv-mode').forEach(btn => {
+        const on = (btn.getAttribute('data-mode') || '') === state.mode;
+        btn.style.background = on ? '#15803d' : '#fff';
+        btn.style.color = on ? '#fff' : '#334155';
+        btn.style.border = on ? '1px solid #15803d' : '1px solid #cbd5e1';
+      });
+      const diaWrap = contentEl.querySelector('#nc-sim-pv-dia-wrap');
+      const matWrap = contentEl.querySelector('#nc-sim-pv-mat-wrap');
+      const colsWrap = contentEl.querySelector('#nc-sim-pv-cols-wrap');
+      const promHint = contentEl.querySelector('#nc-sim-pv-prom-hint');
+      if (diaWrap) diaWrap.style.display = state.mode === 'dia' ? '' : 'none';
+      if (matWrap) matWrap.style.display = state.mode === 'materia' ? '' : 'none';
+      if (colsWrap) colsWrap.style.display = (state.mode === 'materia' || state.mode === 'promedios') ? 'none' : '';
+      if (promHint) promHint.style.display = state.mode === 'promedios' ? '' : 'none';
+      syncOrderOptions();
+    }
+
+    function applyAlumnoSearch(rows) {
+      const q = (contentEl.querySelector('#nc-sim-pv-q').value || '').trim().toLowerCase();
+      if (!q) return rows;
+      const qDigits = q.replace(/\D+/g, '');
+      return rows.filter(r => {
+        const nom = String(r.alumno_nombre || '').toLowerCase();
+        const ci = String(r.alumno_ci || '').toLowerCase();
+        if (nom.indexOf(q) >= 0 || ci.indexOf(q) >= 0) return true;
+        if (qDigits && String(r.alumno_ci || '').replace(/\D+/g, '').indexOf(qDigits) >= 0) return true;
+        return false;
+      });
+    }
+
+    function buildPromedioRows() {
+      const totalExamenes = Math.max(state.examenes.length, 0);
+      const byAlumno = {};
+      state.rows.forEach(r => {
+        const aid = String(r.alumno_id || '');
+        if (!aid) return;
+        if (!byAlumno[aid]) {
+          byAlumno[aid] = {
+            alumno_id: r.alumno_id,
+            alumno_nombre: r.alumno_nombre || '',
+            alumno_ci: r.alumno_ci || '',
+            rendidos: 0,
+            suma: 0,
+            examIds: {},
+            scoresSum: {},
+          };
+          SIM_PUNT_CODES.forEach(c => { byAlumno[aid].scoresSum[c] = 0; });
+        }
+        const row = byAlumno[aid];
+        const eid = String(r.examen_id || '');
+        if (eid && !row.examIds[eid]) {
+          row.examIds[eid] = true;
+          row.rendidos += 1;
+          row.suma += Number(r.total) || 0;
+          SIM_PUNT_CODES.forEach(c => {
+            const v = r.scores[c];
+            if (v != null) row.scoresSum[c] += Number(v) || 0;
+          });
+        }
+      });
+      return Object.values(byAlumno).map(r => {
+        const rendidos = r.rendidos || 0;
+        const noRendidos = Math.max(totalExamenes - rendidos, 0);
+        return {
+          alumno_id: r.alumno_id,
+          alumno_nombre: r.alumno_nombre,
+          alumno_ci: r.alumno_ci,
+          rendidos: rendidos,
+          no_rendidos: noRendidos,
+          total_examenes: totalExamenes,
+          suma: r.suma,
+          prom_rendidos: rendidos > 0 ? (r.suma / rendidos) : 0,
+          prom_total: totalExamenes > 0 ? (r.suma / totalExamenes) : 0,
+          scoresAvgR: (() => {
+            const o = {};
+            SIM_PUNT_CODES.forEach(c => {
+              o[c] = rendidos > 0 ? (r.scoresSum[c] / rendidos) : null;
+            });
+            return o;
+          })(),
+        };
+      });
+    }
+
+    function filteredRows() {
+      const order = contentEl.querySelector('#nc-sim-pv-order').value || 'total_desc';
+      if (state.mode === 'promedios') {
+        let rows = applyAlumnoSearch(buildPromedioRows());
+        rows.sort((a, b) => {
+          if (order === 'prom_t_asc') return a.prom_total - b.prom_total;
+          if (order === 'prom_r_desc') return b.prom_rendidos - a.prom_rendidos;
+          if (order === 'prom_r_asc') return a.prom_rendidos - b.prom_rendidos;
+          if (order === 'alumno_asc') return String(a.alumno_nombre || '').localeCompare(String(b.alumno_nombre || ''));
+          if (order === 'alumno_desc') return String(b.alumno_nombre || '').localeCompare(String(a.alumno_nombre || ''));
+          return b.prom_total - a.prom_total; // prom_t_desc default
+        });
+        return { rows, matCode: '' };
+      }
+
+      let rows = state.rows.slice();
+      if (state.mode === 'dia') {
+        const dia = (contentEl.querySelector('#nc-sim-pv-dia').value || '');
+        rows = rows.filter(r => String(r.examen_id) === String(dia));
+      }
+      rows = applyAlumnoSearch(rows);
+      const matCode = state.mode === 'materia'
+        ? (contentEl.querySelector('#nc-sim-pv-mat').value || 'GUA')
+        : '';
+      rows.sort((a, b) => {
+        if (state.mode === 'materia') {
+          const av = a.scores[matCode] == null ? -1 : a.scores[matCode];
+          const bv = b.scores[matCode] == null ? -1 : b.scores[matCode];
+          if (order === 'total_asc') return av - bv;
+          if (order === 'alumno_asc') return String(a.alumno_nombre || '').localeCompare(String(b.alumno_nombre || ''));
+          if (order === 'alumno_desc') return String(b.alumno_nombre || '').localeCompare(String(a.alumno_nombre || ''));
+          return bv - av;
+        }
+        if (order === 'total_asc') return a.total - b.total;
+        if (order === 'alumno_asc') return String(a.alumno_nombre || '').localeCompare(String(b.alumno_nombre || ''));
+        if (order === 'alumno_desc') return String(b.alumno_nombre || '').localeCompare(String(a.alumno_nombre || ''));
+        return b.total - a.total;
+      });
+      return { rows, matCode };
+    }
+
+    function fmtAvg(n) {
+      if (n == null || !Number.isFinite(Number(n))) return '—';
+      return (Math.round(Number(n) * 100) / 100).toFixed(2);
+    }
+
+    function csvEscape(v) {
+      const s = String(v == null ? '' : v);
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+
+    function downloadCsv(filename, header, rows) {
+      const lines = [header.map(csvEscape).join(',')].concat(
+        rows.map(r => r.map(csvEscape).join(','))
+      );
+      const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    }
+
+    function exportCurrentCsv() {
+      const { rows, matCode } = filteredRows();
+      if (!rows.length) {
+        alert('No hay datos para exportar con los filtros actuales.');
+        return;
+      }
+      const desde = (contentEl.querySelector('#nc-sim-pv-desde').value || '').trim() || 'desde';
+      const hasta = (contentEl.querySelector('#nc-sim-pv-hasta').value || '').trim() || 'hasta';
+      const mode = state.mode || 'general';
+
+      if (mode === 'promedios') {
+        const header = ['#', 'CI', 'Nombre', 'Rendidos', 'Total examenes', 'No rendidos', 'Suma', 'Prom. rendidos', 'Prom. c/ no rendidos'];
+        const data = rows.map((r, i) => [
+          i + 1,
+          r.alumno_ci || '',
+          r.alumno_nombre || '',
+          r.rendidos,
+          r.total_examenes,
+          r.no_rendidos,
+          r.suma,
+          fmtAvg(r.prom_rendidos),
+          fmtAvg(r.prom_total),
+        ]);
+        downloadCsv('simulacro-promedios-' + desde + '-' + hasta + '.csv', header, data);
+        return;
+      }
+
+      const colFilter = (contentEl.querySelector('#nc-sim-pv-cols').value || '').trim();
+      let codes = SIM_PUNT_CODES.slice();
+      if (mode === 'materia') codes = [matCode || 'GUA'];
+      else if (colFilter) codes = [colFilter];
+      const showFecha = mode === 'general' || mode === 'materia';
+      let diaLabel = '';
+      if (mode === 'dia') {
+        const diaSel = contentEl.querySelector('#nc-sim-pv-dia');
+        const opt = diaSel && diaSel.selectedOptions && diaSel.selectedOptions[0];
+        diaLabel = opt ? (opt.textContent || '').trim() : '';
+      }
+      const header = ['#'];
+      if (showFecha) header.push('Fecha', 'Bloque');
+      else if (mode === 'dia') header.push('Examen');
+      header.push('CI', 'Nombre');
+      codes.forEach(c => header.push(c));
+      if (mode !== 'materia') header.push('Total');
+      header.push('Cambio');
+
+      const data = rows.map((r, i) => {
+        const row = [mode === 'dia' ? r.rank : (i + 1)];
+        if (showFecha) {
+          row.push(r.examen_fecha || '', r.bloque ? String(r.bloque) : '');
+        } else if (mode === 'dia') {
+          row.push(diaLabel || ((r.examen_fecha || '') + (r.bloque ? (' Bloque ' + r.bloque) : '')));
+        }
+        row.push(r.alumno_ci || '', r.alumno_nombre || '');
+        codes.forEach(c => {
+          const v = r.scores[c];
+          row.push(v == null ? '' : v);
+        });
+        if (mode !== 'materia') row.push(r.total);
+        row.push(r.cambio || '');
+        return row;
+      });
+
+      const suffix = mode === 'dia'
+        ? ('-bloque-' + (diaLabel || 'dia').replace(/\s+/g, '-').replace(/[^\w.\-]/g, ''))
+        : (mode === 'materia' ? ('-materia-' + (matCode || 'GUA')) : '');
+      downloadCsv('simulacro-puntajes-' + mode + suffix + '-' + desde + '-' + hasta + '.csv', header, data);
+    }
+
+    function renderTable() {
+      const wrap = contentEl.querySelector('#nc-sim-pv-table');
+      if (!wrap) return;
+      const { rows, matCode } = filteredRows();
+      if (!rows.length) {
+        wrap.innerHTML = '<p style="margin:14px;color:#94a3b8;font-size:13px">Sin resultados para los filtros.</p>';
+        return;
+      }
+
+      if (state.mode === 'promedios') {
+        const nEx = state.examenes.length;
+        let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;min-width:780px">'
+          + '<thead><tr style="background:#0f172a;color:#fff;position:sticky;top:0;z-index:1">'
+          + '<th style="padding:8px 10px;text-align:left">#</th>'
+          + '<th style="padding:8px 10px;text-align:left">CI</th>'
+          + '<th style="padding:8px 10px;text-align:left">Nombre</th>'
+          + '<th style="padding:8px 10px;text-align:center" title="Ex\u00e1menes del rango que rindi\u00f3">Rendidos</th>'
+          + '<th style="padding:8px 10px;text-align:center" title="Bloques del rango sin puntaje">No rendidos</th>'
+          + '<th style="padding:8px 10px;text-align:center" title="Suma de totales de los ex\u00e1menes que rindi\u00f3">Suma</th>'
+          + '<th style="padding:8px 10px;text-align:center" title="Suma / solo ex\u00e1menes rendidos">Prom. rendidos</th>'
+          + '<th style="padding:8px 10px;text-align:center" title="Suma / todos los ' + nEx + ' bloques del rango (faltantes = 0)">Prom. c/ no rendidos</th>'
+          + '</tr></thead><tbody>';
+        rows.forEach((r, i) => {
+          const bg = i % 2 ? '#f8fafc' : '#fff';
+          html += '<tr style="background:' + bg + ';border-bottom:1px solid #e2e8f0">'
+            + '<td style="padding:7px 10px;color:#64748b">' + (i + 1) + '</td>'
+            + '<td style="padding:7px 10px;white-space:nowrap">' + escapeHtml(r.alumno_ci || '') + '</td>'
+            + '<td style="padding:7px 10px">' + escapeHtml(r.alumno_nombre || '') + '</td>'
+            + '<td style="padding:7px 10px;text-align:center">' + r.rendidos + ' / ' + r.total_examenes + '</td>'
+            + '<td style="padding:7px 10px;text-align:center">' + r.no_rendidos + '</td>'
+            + '<td style="padding:7px 10px;text-align:center">' + simPuntScoreCell(r.suma) + '</td>'
+            + '<td style="padding:7px 10px;text-align:center;font-weight:700;color:#15803d">' + fmtAvg(r.prom_rendidos) + '</td>'
+            + '<td style="padding:7px 10px;text-align:center;font-weight:700;color:#1d4ed8">' + fmtAvg(r.prom_total) + '</td>'
+            + '</tr>';
+        });
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+        return;
+      }
+
+      const colFilter = (contentEl.querySelector('#nc-sim-pv-cols').value || '').trim();
+      let codes = SIM_PUNT_CODES.slice();
+      if (state.mode === 'materia') codes = [matCode || 'GUA'];
+      else if (colFilter) codes = [colFilter];
+
+      const showFecha = state.mode === 'general' || state.mode === 'materia';
+      let html = '<table style="width:100%;border-collapse:collapse;font-size:13px;min-width:720px">'
+        + '<thead><tr style="background:#0f172a;color:#fff;position:sticky;top:0;z-index:1">'
+        + '<th style="padding:8px 10px;text-align:left">#</th>'
+        + (showFecha ? '<th style="padding:8px 10px;text-align:left">Fecha</th>' : '')
+        + (showFecha ? '<th style="padding:8px 10px;text-align:center">Bloque</th>' : '')
+        + '<th style="padding:8px 10px;text-align:left">CI</th>'
+        + '<th style="padding:8px 10px;text-align:left">Nombre</th>'
+        + codes.map(c => '<th style="padding:8px 6px;text-align:center" title="' + c + '">' + c + '</th>').join('')
+        + (state.mode === 'materia' ? '' : '<th style="padding:8px 10px;text-align:center">Total</th>')
+        + '<th style="padding:8px 10px;text-align:center">Cambio</th>'
+        + '</tr></thead><tbody>';
+
+      rows.forEach((r, i) => {
+        const bg = i % 2 ? '#f8fafc' : '#fff';
+        const cambioColor = r.cambio === '\u2191' ? '#15803d' : (r.cambio === '\u2193' ? '#b91c1c' : '#64748b');
+        const bloqueLabel = r.bloque ? String(r.bloque) : '—';
+        html += '<tr style="background:' + bg + ';border-bottom:1px solid #e2e8f0">'
+          + '<td style="padding:7px 10px;color:#64748b">' + (state.mode === 'dia' ? r.rank : (i + 1)) + '</td>'
+          + (showFecha ? '<td style="padding:7px 10px;white-space:nowrap">' + escapeHtml(r.examen_fecha || '') + '</td>' : '')
+          + (showFecha ? '<td style="padding:7px 10px;text-align:center">' + escapeHtml(bloqueLabel) + '</td>' : '')
+          + '<td style="padding:7px 10px;white-space:nowrap">' + escapeHtml(r.alumno_ci || '') + '</td>'
+          + '<td style="padding:7px 10px">' + escapeHtml(r.alumno_nombre || '') + '</td>'
+          + codes.map(c => '<td style="padding:7px 6px;text-align:center">' + simPuntScoreCell(r.scores[c]) + '</td>').join('')
+          + (state.mode === 'materia' ? '' : '<td style="padding:7px 10px;text-align:center;font-weight:700">' + simPuntScoreCell(r.total) + '</td>')
+          + '<td style="padding:7px 10px;text-align:center;font-weight:700;color:' + cambioColor + '">' + (r.cambio || '—') + '</td>'
+          + '</tr>';
+      });
+      html += '</tbody></table>';
+      wrap.innerHTML = html;
+    }
+
+    async function loadData() {
+      if (!isActiveSub('simulacro-puntajes')) return;
+      const desde = contentEl.querySelector('#nc-sim-pv-desde').value;
+      const hasta = contentEl.querySelector('#nc-sim-pv-hasta').value;
+      const wrap = contentEl.querySelector('#nc-sim-pv-table');
+      if (wrap) wrap.innerHTML = '<p style="margin:14px;color:#94a3b8;font-size:13px">Cargando\u2026</p>';
+      // Ampliar un poco el desde para poder calcular Cambio vs día anterior
+      let qRank = 'tipo=medicina';
+      if (desde) {
+        const d = new Date(desde + 'T12:00:00');
+        d.setDate(d.getDate() - 45);
+        qRank += '&fecha_desde=' + encodeURIComponent(localDateYMD(d));
+      }
+      if (hasta) qRank += '&fecha_hasta=' + encodeURIComponent(hasta);
+      const res = await api('/puntajes?' + qRank);
+      if (!isActiveSub('simulacro-puntajes')) return;
+      const items = ((res && res.items) ? res.items : []).filter(p => isSimulacroExamenNombre(p.examen_nombre));
+      const allRows = simPuntApplyRanking(simPuntPivotRows(items));
+      // Filtrar al rango pedido para mostrar (pero ranks ya usan histórico)
+      state.rows = allRows.filter(r => {
+        const f = String(r.examen_fecha || '');
+        if (desde && f < desde) return false;
+        if (hasta && f > hasta) return false;
+        return true;
+      });
+      const examMap = {};
+      state.rows.forEach(r => {
+        const id = String(r.examen_id || '');
+        if (!id || examMap[id]) return;
+        const bloque = Number(r.bloque) || 0;
+        const fecha = String(r.examen_fecha || '');
+        examMap[id] = {
+          id: r.examen_id,
+          fecha: fecha,
+          bloque: bloque,
+          label: fecha + (bloque ? (' \u00b7 Bloque ' + bloque) : ''),
+        };
+      });
+      state.examenes = Object.values(examMap).sort((a, b) => {
+        const fd = String(b.fecha || '').localeCompare(String(a.fecha || ''));
+        if (fd) return fd;
+        return (a.bloque || 0) - (b.bloque || 0);
+      });
+      const diaSel = contentEl.querySelector('#nc-sim-pv-dia');
+      if (diaSel) {
+        const prev = diaSel.value || '';
+        let preferredId = prev;
+        if (!preferredId && pref) {
+          const match = state.examenes.find(e => e.fecha === pref);
+          if (match) preferredId = String(match.id);
+        }
+        diaSel.innerHTML = state.examenes.length
+          ? state.examenes.map(e => '<option value="' + e.id + '">' + escapeHtml(e.label) + '</option>').join('')
+          : '<option value="">Sin d\u00edas</option>';
+        if (preferredId && state.examenes.some(e => String(e.id) === String(preferredId))) {
+          diaSel.value = String(preferredId);
+        } else if (state.examenes[0]) {
+          diaSel.value = String(state.examenes[0].id);
+        }
+      }
+      updateModeButtons();
+      renderTable();
+    }
+
+    contentEl.querySelectorAll('.nc-sim-pv-mode').forEach(btn => {
+      btn.onclick = () => {
+        state.mode = btn.getAttribute('data-mode') || 'general';
+        updateModeButtons();
+        renderTable();
+      };
+    });
+    const bindRerender = (sel) => {
+      const node = contentEl.querySelector(sel);
+      if (node) node.onchange = () => renderTable();
+    };
+    bindRerender('#nc-sim-pv-order');
+    bindRerender('#nc-sim-pv-dia');
+    bindRerender('#nc-sim-pv-mat');
+    bindRerender('#nc-sim-pv-cols');
+    const qInp = contentEl.querySelector('#nc-sim-pv-q');
+    if (qInp) {
+      let t = null;
+      qInp.oninput = () => {
+        clearTimeout(t);
+        t = setTimeout(renderTable, 180);
+      };
+    }
+    const buscar = contentEl.querySelector('#nc-sim-pv-buscar');
+    if (buscar) {
+      buscar.onclick = withButtonLock(buscar, loadData, { loadingText: 'Buscando\u2026' });
+    }
+    const btnExport = contentEl.querySelector('#nc-sim-pv-export');
+    if (btnExport) {
+      btnExport.onclick = withButtonLock(btnExport, async () => {
+        exportCurrentCsv();
+      }, { loadingText: 'Exportando\u2026' });
+    }
+    updateModeButtons();
+    try {
+      await loadData();
+    } catch (e) {
+      const wrap = contentEl.querySelector('#nc-sim-pv-table');
+      if (wrap) wrap.innerHTML = '<p style="margin:14px;color:#b91c1c">Error: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</p>';
+    }
+  }
+
   async function renderSimulacroHub() {
     if (!contentEl) return;
-    contentEl.innerHTML = '<div class="nc-card"><h3 style="margin:0 0 8px">Simulacro</h3>'
-      + '<p style="margin:0 0 20px;opacity:.85;font-size:14px">Cre\u00e1 listas personalizadas para ex\u00e1menes y llam\u00e1 asistencia con esas listas. Tambi\u00e9n pod\u00e9s importar varias aulas desde un Excel.</p>'
-      + '<div class="nc-row" style="gap:12px;flex-wrap:wrap">'
-      + '<button type="button" class="nc-btn" id="nc-sim-go-crear" style="min-width:200px">Crear simulacro</button>'
-      + '<button type="button" class="nc-btn" id="nc-sim-go-importar" style="min-width:200px;background:#2e7d32">Importar Excel</button>'
-      + '<button type="button" class="nc-btn" id="nc-sim-go-lista" style="min-width:200px;background:#1565c0">Lista simulacro</button>'
-      + '</div></div>';
-    contentEl.querySelector('#nc-sim-go-crear').onclick = () => { renderSub('simulacro-crear'); };
-    contentEl.querySelector('#nc-sim-go-importar').onclick = () => { renderSub('simulacro-importar'); };
-    contentEl.querySelector('#nc-sim-go-lista').onclick = () => { renderSub('simulacro-lista'); };
+    await getPermissions();
+    if (!isActiveSub('simulacro')) return;
+    const canManage = canManageSimulacroListas();
+    const cardStyle = 'flex:1;min-width:220px;max-width:320px;padding:18px 16px;border-radius:14px;border:1px solid #e2e8f0;background:#fff;box-shadow:0 8px 24px rgba(15,23,42,.06);display:flex;flex-direction:column;gap:10px';
+    const titleStyle = 'margin:0;font-size:16px;font-weight:700;color:#0f172a';
+    const descStyle = 'margin:0;font-size:13px;line-height:1.45;color:#64748b;flex:1';
+    const btnBase = 'width:100%;padding:10px 14px;border:none;border-radius:10px;font-weight:600;cursor:pointer;font-size:14px';
+    let actions = '';
+    if (canManage) {
+      actions += '<div style="' + cardStyle + '">'
+        + '<div style="width:40px;height:40px;border-radius:12px;background:#eff6ff;color:#1d4ed8;display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700">+</div>'
+        + '<h4 style="' + titleStyle + '">Crear simulacro</h4>'
+        + '<p style="' + descStyle + '">Arm\u00e1 una lista manual por aula f\u00edsica y tipo de examen.</p>'
+        + '<button type="button" class="nc-btn" id="nc-sim-go-crear" style="' + btnBase + 'background:#1d4ed8;color:#fff">Crear</button></div>';
+      actions += '<div style="' + cardStyle + '">'
+        + '<div style="width:40px;height:40px;border-radius:12px;background:#ecfdf5;color:#047857;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700">XL</div>'
+        + '<h4 style="' + titleStyle + '">Importar Excel</h4>'
+        + '<p style="' + descStyle + '">Sub\u00ed Excel o CSV con varias aulas (AULA K, L, M\u2026), asign\u00e1 fecha y cre\u00e1 las listas de una vez.</p>'
+        + '<button type="button" class="nc-btn" id="nc-sim-go-importar" style="' + btnBase + 'background:#047857;color:#fff">Importar</button></div>';
+      actions += '<div style="' + cardStyle + '">'
+        + '<div style="width:40px;height:40px;border-radius:12px;background:#fff7ed;color:#c2410c;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700">Pts</div>'
+        + '<h4 style="' + titleStyle + '">Importar puntajes</h4>'
+        + '<p style="' + descStyle + '">Carg\u00e1 el PDF/Excel del d\u00eda (GUA CAS EST\u2026 + Total) indicando a qu\u00e9 fecha corresponden.</p>'
+        + '<button type="button" class="nc-btn" id="nc-sim-go-puntajes-imp" style="' + btnBase + 'background:#c2410c;color:#fff">Importar puntajes</button></div>';
+    }
+    actions += '<div style="' + cardStyle + '">'
+      + '<div style="width:40px;height:40px;border-radius:12px;background:#f0fdf4;color:#15803d;display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700">#</div>'
+      + '<h4 style="' + titleStyle + '">Ver puntajes</h4>'
+      + '<p style="' + descStyle + '">Lista general, por d\u00eda o por materia. Busc\u00e1 alumnos y orden\u00e1 por mayores o menores puntajes.</p>'
+      + '<button type="button" class="nc-btn" id="nc-sim-go-puntajes" style="' + btnBase + 'background:#15803d;color:#fff">Ver puntajes</button></div>';
+    actions += '<div style="' + cardStyle + (canManage ? '' : ';max-width:420px') + '">'
+      + '<div style="width:40px;height:40px;border-radius:12px;background:#eef2ff;color:#3730a3;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700">✓</div>'
+      + '<h4 style="' + titleStyle + '">Lista simulacro</h4>'
+      + '<p style="' + descStyle + '">Eleg\u00ed fecha, aula/lista y bloque (1 o 2) para llamar asistencia. Los alumnos entran como presentes.</p>'
+      + '<button type="button" class="nc-btn" id="nc-sim-go-lista" style="' + btnBase + 'background:#3730a3;color:#fff">Tomar asistencia</button></div>';
+
+    const hoyYmd = localDateYMD(new Date());
+    const desdeDefault = (() => {
+      const d = new Date();
+      d.setDate(d.getDate() - 29);
+      return localDateYMD(d);
+    })();
+    const fmtPct = (n) => Number(n || 0).toFixed(1);
+    const dashState = {
+      agrupacion: 'dia',
+      fecha_desde: desdeDefault,
+      fecha_hasta: hoyYmd,
+      aula_id: '',
+    };
+
+    contentEl.innerHTML = '<div class="nc-card" style="overflow:hidden;padding:0">'
+      + '<div style="padding:22px 22px 18px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 55%,#312e81 100%);color:#fff">'
+      + '<div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;opacity:.75;margin-bottom:6px">Asistencia</div>'
+      + '<h3 style="margin:0 0 8px;font-size:26px;font-weight:700;letter-spacing:-.02em">Simulacro</h3>'
+      + '<p style="margin:0;max-width:560px;font-size:14px;line-height:1.5;opacity:.9">'
+      + (canManage
+        ? 'Prepar\u00e1 las listas por aula f\u00edsica (crear o importar) y despu\u00e9s llam\u00e1 asistencia por bloque el d\u00eda del examen.'
+        : 'Ac\u00e1 solo pod\u00e9s tomar la lista del simulacro. Si falta una lista, pedile a administraci\u00f3n que la cree o importe.')
+      + '</p></div>'
+      + '<div style="padding:20px 22px 22px">'
+      + '<div style="display:flex;flex-wrap:wrap;gap:14px;margin-bottom:22px">' + actions + '</div>'
+
+      + '<div style="border-top:1px solid #e2e8f0;padding-top:18px;margin-bottom:22px">'
+      + '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px">'
+      + '<div><div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#64748b;margin-bottom:4px">Estad\u00edsticas</div>'
+      + '<h4 style="margin:0;font-size:18px;color:#0f172a">Ex\u00e1menes simulacro</h4>'
+      + '<p style="margin:4px 0 0;font-size:12px;color:#64748b">Solo asistencia de simulacro (no clases normales).</p></div>'
+      + '<div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">'
+      + '<div><label style="display:block;margin-bottom:4px;font-size:12px;color:#64748b">Ver por</label>'
+      + '<div style="display:flex;gap:6px">'
+      + '<button type="button" class="nc-btn nc-sim-agr" data-agr="dia" style="padding:6px 12px;border-radius:999px">D\u00eda</button>'
+      + '<button type="button" class="nc-btn nc-sim-agr" data-agr="semana" style="padding:6px 12px;border-radius:999px">Semana</button>'
+      + '<button type="button" class="nc-btn nc-sim-agr" data-agr="rango" style="padding:6px 12px;border-radius:999px">Rango</button>'
+      + '</div></div>'
+      + '<div><label style="display:block;margin-bottom:4px;font-size:12px;color:#64748b">Desde</label>'
+      + '<input type="date" id="nc-sim-dash-desde" value="' + desdeDefault + '" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div><label style="display:block;margin-bottom:4px;font-size:12px;color:#64748b">Hasta</label>'
+      + '<input type="date" id="nc-sim-dash-hasta" value="' + hoyYmd + '" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px" /></div>'
+      + '<div><label style="display:block;margin-bottom:4px;font-size:12px;color:#64748b">Aula</label>'
+      + '<select id="nc-sim-dash-aula" style="padding:7px 10px;min-width:120px;border:1px solid #cbd5e1;border-radius:8px;background:#fff">'
+      + '<option value="">Todas</option></select></div>'
+      + '</div></div>'
+      + '<div id="nc-sim-dash-body"><p style="margin:0;color:#64748b;font-size:13px">Cargando estad\u00edsticas...</p></div>'
+      + '</div>'
+
+      + '<div style="border-top:1px solid #e2e8f0;padding-top:18px">'
+      + '<div style="margin-bottom:12px"><div style="font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#64748b;margin-bottom:4px">Alumnos</div>'
+      + '<h4 style="margin:0;font-size:18px;color:#0f172a">Buscar en simulacro</h4>'
+      + '<p style="margin:6px 0 0;font-size:13px;color:#64748b">Busc\u00e1 por CI, nombre o apellido y mir\u00e1 la asistencia por fecha.</p></div>'
+      + '<div class="nc-row nc-row-wrap" style="gap:10px;align-items:flex-end;margin-bottom:12px">'
+      + '<div class="nc-field" style="flex:1;min-width:200px"><label>Buscar</label>'
+      + '<input type="text" id="nc-sim-alu-search" placeholder="CI, nombre o apellido (m\u00edn. 2 caracteres)" /></div>'
+      + '<div class="nc-field"><label>Desde</label><input type="date" id="nc-sim-alu-desde" /></div>'
+      + '<div class="nc-field"><label>Hasta</label><input type="date" id="nc-sim-alu-hasta" /></div>'
+      + '</div>'
+      + '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:14px;align-items:start" class="nc-sim-alu-grid">'
+      + '<div id="nc-sim-alu-results" style="border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;min-height:120px;max-height:360px;overflow:auto;background:#f8fafc">'
+      + '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Escrib\u00ed al menos 2 caracteres para buscar.</p></div>'
+      + '<div id="nc-sim-alu-historial" style="border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;min-height:120px;background:#fff">'
+      + '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Seleccion\u00e1 un alumno para ver su historial.</p></div>'
+      + '</div></div>'
+
+      + '</div></div>'
+      + '<style>@media (max-width:900px){.nc-sim-alu-grid{grid-template-columns:1fr!important}}</style>';
+
+    const goCrear = contentEl.querySelector('#nc-sim-go-crear');
+    const goImp = contentEl.querySelector('#nc-sim-go-importar');
+    const goPuntImp = contentEl.querySelector('#nc-sim-go-puntajes-imp');
+    const goPuntajes = contentEl.querySelector('#nc-sim-go-puntajes');
+    const goLista = contentEl.querySelector('#nc-sim-go-lista');
+    if (goCrear) goCrear.onclick = () => { renderSub('simulacro-crear'); };
+    if (goImp) goImp.onclick = () => { renderSub('simulacro-importar'); };
+    if (goPuntImp) goPuntImp.onclick = () => { renderSub('simulacro-puntajes-importar'); };
+    if (goPuntajes) goPuntajes.onclick = () => { renderSub('simulacro-puntajes'); };
+    if (goLista) goLista.onclick = () => { renderSub('simulacro-lista'); };
+
+    function updateAgrButtons() {
+      contentEl.querySelectorAll('.nc-sim-agr').forEach(btn => {
+        const on = (btn.getAttribute('data-agr') || '') === dashState.agrupacion;
+        btn.style.background = on ? '#1d4ed8' : '#fff';
+        btn.style.color = on ? '#fff' : '#334155';
+        btn.style.border = on ? '1px solid #1d4ed8' : '1px solid #cbd5e1';
+      });
+    }
+
+    function formatSerieLabel(periodo, agrupacion) {
+      const p = String(periodo || '');
+      if (agrupacion === 'semana' && /S\d{2}/.test(p)) return p.replace(/^\d{4}-/, '');
+      if (/^\d{4}-\d{2}-\d{2}$/.test(p)) return p.slice(5);
+      return p;
+    }
+
+    function renderSimChart(serie, agrupacion) {
+      const chartDiv = contentEl.querySelector('#nc-sim-dash-chart');
+      if (!chartDiv) return;
+      const data = serie || [];
+      if (!data.length) {
+        chartDiv.innerHTML = '<p style="margin:12px 0;color:#94a3b8;font-size:13px">Sin ex\u00e1menes simulacro en este periodo.</p>';
+        return;
+      }
+      const width = Math.max(chartDiv.clientWidth || 400, 280);
+      const height = 220;
+      const padding = { top: 16, right: 20, bottom: 36, left: 44 };
+      const chartWidth = width - padding.left - padding.right;
+      const chartHeight = height - padding.top - padding.bottom;
+      const maxPct = Math.max(100, ...data.map(d => Number(d.porcentaje) || 0));
+      const stepX = chartWidth / Math.max(1, data.length - 1);
+      let pathData = '';
+      data.forEach((d, idx) => {
+        const x = idx * stepX;
+        const y = chartHeight - ((Number(d.porcentaje) || 0) / maxPct) * chartHeight;
+        pathData += (idx === 0 ? 'M' : 'L') + ' ' + x + ' ' + y;
+      });
+      let svg = '<svg width="' + width + '" height="' + height + '" style="border:1px solid #e2e8f0;border-radius:10px;background:#fff;max-width:100%">'
+        + '<defs><linearGradient id="ncSimGrad" x1="0%" y1="0%" x2="0%" y2="100%">'
+        + '<stop offset="0%" style="stop-color:#1d4ed8;stop-opacity:0.28" />'
+        + '<stop offset="100%" style="stop-color:#1d4ed8;stop-opacity:0.04" /></linearGradient></defs>'
+        + '<g transform="translate(' + padding.left + ',' + padding.top + ')">';
+      svg += '<line x1="0" y1="' + chartHeight + '" x2="' + chartWidth + '" y2="' + chartHeight + '" stroke="#94a3b8" stroke-width="1.5"/>';
+      svg += '<line x1="0" y1="0" x2="0" y2="' + chartHeight + '" stroke="#94a3b8" stroke-width="1.5"/>';
+      for (let i = 0; i <= 4; i++) {
+        const y = (chartHeight / 4) * i;
+        const val = maxPct - (maxPct / 4) * i;
+        svg += '<line x1="0" y1="' + y + '" x2="' + chartWidth + '" y2="' + y + '" stroke="#e2e8f0" stroke-dasharray="3,3"/>';
+        svg += '<text x="-8" y="' + (y + 4) + '" text-anchor="end" font-size="10" fill="#64748b">' + Math.round(val) + '%</text>';
+      }
+      svg += '<path d="' + pathData + ' L ' + chartWidth + ' ' + chartHeight + ' L 0 ' + chartHeight + ' Z" fill="url(#ncSimGrad)"/>';
+      svg += '<path d="' + pathData + '" fill="none" stroke="#1d4ed8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>';
+      data.forEach((d, idx) => {
+        const x = idx * stepX;
+        const y = chartHeight - ((Number(d.porcentaje) || 0) / maxPct) * chartHeight;
+        const label = formatSerieLabel(d.periodo || d.fecha, agrupacion);
+        svg += '<circle cx="' + x + '" cy="' + y + '" r="4" fill="#1d4ed8"/>';
+        svg += '<text x="' + x + '" y="' + (chartHeight + 16) + '" text-anchor="middle" font-size="10" fill="#64748b">' + escapeHtml(label) + '</text>';
+        svg += '<title>' + escapeHtml(d.periodo || d.fecha || '') + ': ' + (d.porcentaje || 0) + '%</title>';
+      });
+      svg += '</g></svg>';
+      chartDiv.innerHTML = svg;
+    }
+
+    function fillAulaSelect(aulas) {
+      const sel = contentEl.querySelector('#nc-sim-dash-aula');
+      if (!sel) return;
+      const current = dashState.aula_id || '';
+      const opts = ['<option value="">Todas</option>'].concat(
+        (aulas || []).map(a => '<option value="' + a.id + '"' + (String(a.id) === String(current) ? ' selected' : '') + '>'
+          + escapeHtml(a.nombre || ('Aula ' + a.id)) + '</option>')
+      );
+      sel.innerHTML = opts.join('');
+    }
+
+    async function loadSimDashboard() {
+      if (!isActiveSub('simulacro')) return;
+      const body = contentEl.querySelector('#nc-sim-dash-body');
+      if (!body) return;
+      const desdeEl = contentEl.querySelector('#nc-sim-dash-desde');
+      const hastaEl = contentEl.querySelector('#nc-sim-dash-hasta');
+      const aulaEl = contentEl.querySelector('#nc-sim-dash-aula');
+      if (desdeEl) dashState.fecha_desde = desdeEl.value || dashState.fecha_desde;
+      if (hastaEl) dashState.fecha_hasta = hastaEl.value || dashState.fecha_hasta;
+      if (aulaEl) dashState.aula_id = aulaEl.value || '';
+      updateAgrButtons();
+      body.innerHTML = '<p style="margin:0;color:#64748b;font-size:13px">Cargando estad\u00edsticas...</p>';
+      try {
+        let q = 'agrupacion=' + encodeURIComponent(dashState.agrupacion)
+          + '&fecha_desde=' + encodeURIComponent(dashState.fecha_desde)
+          + '&fecha_hasta=' + encodeURIComponent(dashState.fecha_hasta);
+        if (dashState.aula_id) q += '&aula_id=' + encodeURIComponent(dashState.aula_id);
+        const data = await api('/asistencia/simulacros/dashboard?' + q);
+        if (!isActiveSub('simulacro')) return;
+        fillAulaSelect(data.aulas || []);
+        const pctActual = Number(data.promedio_actual ?? 0);
+        const pctAnt = Number(data.promedio_anterior ?? 0);
+        const diff = Math.round((pctActual - pctAnt) * 100) / 100;
+        const porAula = data.por_aula || [];
+        const serie = data.serie || data.por_fecha || [];
+        const rangoLabel = escapeHtml((data.fecha_desde || '') + ' \u2192 ' + (data.fecha_hasta || ''));
+        const antLabel = escapeHtml((data.periodo_anterior_desde || '') + ' \u2192 ' + (data.periodo_anterior_hasta || ''));
+        const agrLabel = dashState.agrupacion === 'semana' ? 'por semana' : (dashState.agrupacion === 'rango' ? 'del rango' : 'por d\u00eda');
+        const aulaFiltro = dashState.aula_id
+          ? ('Aula ' + escapeHtml(((data.aulas || []).find(a => String(a.id) === String(dashState.aula_id)) || {}).nombre || dashState.aula_id))
+          : 'Todas las aulas';
+        body.innerHTML = ''
+          + '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px">'
+          + '<div style="padding:14px 16px;border-radius:14px;background:linear-gradient(135deg,#1d4ed8,#3730a3);color:#fff;box-shadow:0 8px 20px rgba(29,78,216,.22)">'
+          + '<div style="font-size:12px;opacity:.9">Promedio del periodo</div>'
+          + '<div style="font-size:24px;font-weight:700;margin-top:4px">' + fmtPct(pctActual) + '%</div>'
+          + '<div style="font-size:11px;margin-top:6px;opacity:.9">' + (data.total_presentes || 0) + ' presentes / ' + (data.total_registros || 0) + ' · ' + rangoLabel + '</div></div>'
+          + '<div style="padding:14px 16px;border-radius:14px;border:1px solid #e2e8f0;background:#fff">'
+          + '<div style="font-size:12px;color:#64748b">Periodo anterior</div>'
+          + '<div style="font-size:20px;font-weight:700;color:#0f172a;margin-top:4px">' + fmtPct(pctAnt) + '%</div>'
+          + '<div style="font-size:11px;margin-top:6px;color:' + (diff >= 0 ? '#15803d' : '#b91c1c') + '">'
+          + (diff >= 0 ? '\u25b2 +' : '\u25bc ') + fmtPct(Math.abs(diff)) + ' pts</div>'
+          + '<div style="font-size:10px;margin-top:4px;color:#94a3b8">' + antLabel + '</div></div>'
+          + '<div style="padding:14px 16px;border-radius:14px;border:1px solid #e2e8f0;background:#fff">'
+          + '<div style="font-size:12px;color:#64748b">Sesiones</div>'
+          + '<div style="font-size:20px;font-weight:700;color:#0f172a;margin-top:4px">' + (data.sesiones_actual ?? data.sesiones_mes_actual ?? 0) + '</div>'
+          + '<div style="font-size:11px;margin-top:6px;color:#64748b">Listas de examen simulacro</div></div>'
+          + '<div style="padding:14px 16px;border-radius:14px;border:1px solid #e2e8f0;background:#fff">'
+          + '<div style="font-size:12px;color:#64748b">Alumnos en listas</div>'
+          + '<div style="font-size:20px;font-weight:700;color:#0f172a;margin-top:4px">' + (data.alumnos_en_listas ?? 0) + '</div>'
+          + '<div style="font-size:11px;margin-top:6px;color:#64748b">' + aulaFiltro + '</div></div>'
+          + '</div>'
+          + '<div style="display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:14px;align-items:start" class="nc-sim-alu-grid">'
+          + '<div style="border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;background:#fff">'
+          + '<div style="font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Tendencia ' + agrLabel + '</div>'
+          + '<div style="font-size:13px;color:#64748b;margin-bottom:8px">% asistencia de ex\u00e1menes simulacro</div>'
+          + '<div id="nc-sim-dash-chart" style="overflow-x:auto"></div></div>'
+          + '<div style="border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;background:#fff">'
+          + '<div style="font-size:12px;color:#64748b;text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Por aula f\u00edsica</div>'
+          + '<div style="font-size:13px;color:#64748b;margin-bottom:8px">Desglose del periodo seleccionado</div>'
+          + '<div id="nc-sim-dash-aulas" style="max-height:240px;overflow:auto"></div></div>'
+          + '</div>';
+
+        const aulasDiv = body.querySelector('#nc-sim-dash-aulas');
+        if (aulasDiv) {
+          if (!porAula.length) {
+            aulasDiv.innerHTML = '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Sin datos por aula.</p>';
+          } else {
+            aulasDiv.innerHTML = '<table class="nc-table" style="width:100%"><thead><tr><th>Aula</th><th>Sesiones</th><th>Pres/Tot</th><th>%</th></tr></thead><tbody>'
+              + porAula.map(a => '<tr style="cursor:pointer" data-sim-aula-pick="' + (a.aula_id || '') + '">'
+                + '<td>' + escapeHtml(a.aula_nombre || '-') + '</td>'
+                + '<td>' + (a.sesiones ?? 0) + '</td>'
+                + '<td>' + (a.total_presentes ?? 0) + '/' + (a.total_registros ?? 0) + '</td>'
+                + '<td>' + (a.porcentaje ?? 0) + '%</td></tr>').join('')
+              + '</tbody></table>';
+            aulasDiv.querySelectorAll('[data-sim-aula-pick]').forEach(tr => {
+              tr.onclick = () => {
+                const id = tr.getAttribute('data-sim-aula-pick') || '';
+                dashState.aula_id = id;
+                const sel = contentEl.querySelector('#nc-sim-dash-aula');
+                if (sel) sel.value = id;
+                loadSimDashboard();
+              };
+            });
+          }
+        }
+        renderSimChart(serie, dashState.agrupacion);
+      } catch (e) {
+        if (!isActiveSub('simulacro')) return;
+        body.innerHTML = '<p style="margin:0;color:#b91c1c;font-size:13px">Error: ' + escapeHtml(e.message) + '</p>';
+      }
+    }
+
+    contentEl.querySelectorAll('.nc-sim-agr').forEach(btn => {
+      btn.onclick = () => {
+        dashState.agrupacion = btn.getAttribute('data-agr') || 'dia';
+        loadSimDashboard();
+      };
+    });
+    const desdeDash = contentEl.querySelector('#nc-sim-dash-desde');
+    const hastaDash = contentEl.querySelector('#nc-sim-dash-hasta');
+    const aulaDash = contentEl.querySelector('#nc-sim-dash-aula');
+    if (desdeDash) desdeDash.onchange = () => loadSimDashboard();
+    if (hastaDash) hastaDash.onchange = () => loadSimDashboard();
+    if (aulaDash) aulaDash.onchange = () => loadSimDashboard();
+    updateAgrButtons();
+    loadSimDashboard();
+
+    let searchTimer = null;
+    let selectedAlumnoId = null;
+
+    function fechaQuery() {
+      const desde = ((contentEl.querySelector('#nc-sim-alu-desde') || {}).value || '').trim();
+      const hasta = ((contentEl.querySelector('#nc-sim-alu-hasta') || {}).value || '').trim();
+      let q = '';
+      if (desde) q += '&fecha_desde=' + encodeURIComponent(desde);
+      if (hasta) q += '&fecha_hasta=' + encodeURIComponent(hasta);
+      return q;
+    }
+
+    async function loadAlumnoHistorial(alumnoId) {
+      if (!isActiveSub('simulacro')) return;
+      selectedAlumnoId = alumnoId;
+      const histEl = contentEl.querySelector('#nc-sim-alu-historial');
+      if (!histEl) return;
+      histEl.innerHTML = '<p style="margin:8px 0;color:#64748b;font-size:13px">Cargando historial...</p>';
+      try {
+        const data = await api('/asistencia/simulacros/alumno/' + alumnoId + '/historial?' + fechaQuery().replace(/^&/, ''));
+        if (!isActiveSub('simulacro')) return;
+        const alumno = data.alumno || {};
+        const resumen = data.resumen || {};
+        const items = data.items || [];
+        const nombre = ((alumno.apellidos || '') + ', ' + (alumno.nombres || '')).replace(/^,\s*|,\s*$/g, '').trim();
+        let html = '<div style="margin-bottom:10px">'
+          + '<div style="font-weight:700;color:#0f172a">' + escapeHtml(nombre || 'Alumno') + '</div>'
+          + '<div style="font-size:12px;color:#64748b">CI: ' + escapeHtml(alumno.ci || '-') + '</div>'
+          + '<div style="margin-top:8px;font-size:13px;color:#334155">'
+          + '<strong>' + (resumen.presentes ?? 0) + '/' + (resumen.total ?? 0) + '</strong> presentes'
+          + ' · <strong>' + (resumen.porcentaje ?? 0) + '%</strong></div></div>';
+        if (!items.length) {
+          html += '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Sin asistencias de simulacro en el rango.</p>';
+        } else {
+          html += '<div style="overflow:auto;max-height:280px"><table class="nc-table" style="width:100%"><thead><tr>'
+            + '<th>Fecha</th><th>Examen</th><th>Bloque</th><th>Aula</th><th>Estado</th><th>Hora</th>'
+            + '</tr></thead><tbody>'
+            + items.map(it => {
+              const presente = Number(it.asistio) === 1;
+              const estado = presente
+                ? '<span style="color:#15803d;font-weight:600">Presente</span>'
+                : '<span style="color:#b91c1c;font-weight:600">Ausente</span>';
+              const hora = String(it.hora_registro || '').trim();
+              const horaTxt = hora ? (hora.length >= 5 ? hora.slice(0, 5) : hora) : '-';
+              return '<tr>'
+                + '<td>' + escapeHtml(it.fecha || '-') + '</td>'
+                + '<td>' + escapeHtml(it.materia_nombre || '-') + '</td>'
+                + '<td>' + (it.bloque || 1) + '</td>'
+                + '<td>' + escapeHtml(it.aula_nombre || '-') + '</td>'
+                + '<td>' + estado + '</td>'
+                + '<td>' + escapeHtml(horaTxt) + '</td></tr>';
+            }).join('')
+            + '</tbody></table></div>';
+        }
+        histEl.innerHTML = html;
+        contentEl.querySelectorAll('[data-sim-alu-id]').forEach(btn => {
+          const active = Number(btn.getAttribute('data-sim-alu-id')) === Number(alumnoId);
+          btn.style.background = active ? '#eff6ff' : 'transparent';
+          btn.style.borderColor = active ? '#93c5fd' : '#e2e8f0';
+        });
+      } catch (e) {
+        if (!isActiveSub('simulacro')) return;
+        histEl.innerHTML = '<p style="margin:8px 0;color:#b91c1c;font-size:13px">Error: ' + escapeHtml(e.message) + '</p>';
+      }
+    }
+
+    async function buscarAlumnosSim() {
+      if (!isActiveSub('simulacro')) return;
+      const resultsEl = contentEl.querySelector('#nc-sim-alu-results');
+      const q = ((contentEl.querySelector('#nc-sim-alu-search') || {}).value || '').trim();
+      if (!resultsEl) return;
+      if (q.length < 2) {
+        resultsEl.innerHTML = '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Escrib\u00ed al menos 2 caracteres para buscar.</p>';
+        return;
+      }
+      resultsEl.innerHTML = '<p style="margin:8px 0;color:#64748b;font-size:13px">Buscando...</p>';
+      try {
+        const data = await api('/asistencia/simulacros/alumnos?search=' + encodeURIComponent(q) + fechaQuery());
+        if (!isActiveSub('simulacro')) return;
+        const items = (data && data.items) ? data.items : [];
+        if (!items.length) {
+          resultsEl.innerHTML = '<p style="margin:8px 0;color:#94a3b8;font-size:13px">Sin resultados en simulacro.</p>';
+          return;
+        }
+        resultsEl.innerHTML = items.map(a => {
+          const nombre = escapeHtml(((a.apellidos || '') + ', ' + (a.nombres || '')).replace(/^,\s*|,\s*$/g, '').trim());
+          return '<button type="button" data-sim-alu-id="' + a.id + '" style="display:block;width:100%;text-align:left;padding:10px 10px;margin:0 0 8px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer">'
+            + '<div style="font-weight:600;color:#0f172a">' + nombre + '</div>'
+            + '<div style="font-size:12px;color:#64748b;margin-top:2px">CI: ' + escapeHtml(a.ci || '-')
+            + ' · ' + (a.presentes ?? 0) + '/' + (a.total ?? 0) + ' · ' + (a.porcentaje ?? 0) + '%</div></button>';
+        }).join('');
+        resultsEl.querySelectorAll('[data-sim-alu-id]').forEach(btn => {
+          btn.onclick = () => loadAlumnoHistorial(Number(btn.getAttribute('data-sim-alu-id')));
+        });
+        if (selectedAlumnoId && items.some(a => Number(a.id) === Number(selectedAlumnoId))) {
+          loadAlumnoHistorial(selectedAlumnoId);
+        }
+      } catch (e) {
+        if (!isActiveSub('simulacro')) return;
+        resultsEl.innerHTML = '<p style="margin:8px 0;color:#b91c1c;font-size:13px">Error: ' + escapeHtml(e.message) + '</p>';
+      }
+    }
+
+    const searchInp = contentEl.querySelector('#nc-sim-alu-search');
+    const desdeInp = contentEl.querySelector('#nc-sim-alu-desde');
+    const hastaInp = contentEl.querySelector('#nc-sim-alu-hasta');
+    if (searchInp) {
+      searchInp.addEventListener('input', () => {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(buscarAlumnosSim, 350);
+      });
+    }
+    const onFechaChange = () => {
+      buscarAlumnosSim();
+      if (selectedAlumnoId) loadAlumnoHistorial(selectedAlumnoId);
+    };
+    if (desdeInp) desdeInp.addEventListener('change', onFechaChange);
+    if (hastaInp) hastaInp.addEventListener('change', onFechaChange);
   }
 
   function codigoAulaFlexible(aula) {
@@ -4463,11 +6019,9 @@
   }
 
   function etiquetaAulaImport(aula) {
+    // En simulacro es aula física (salón K/L/M…), no el grupo académico (Kappa/Lambda…).
     const code = codigoAulaFlexible(aula);
-    const raw = String(aula && aula.nombre ? aula.nombre : '');
-    const right = raw.indexOf('->') !== -1 ? raw.split('->').slice(1).join('->').trim() : '';
-    if (right && right.toUpperCase() !== code) return code + ' \u2014 ' + right;
-    return code || raw;
+    return code || String(aula && aula.nombre ? aula.nombre : '').trim();
   }
 
   function alumnoTxtImport(a) {
@@ -4507,7 +6061,8 @@
       return;
     }
     const materias = Array.isArray(config.materias_examen) ? config.materias_examen : [];
-    const importState = { listas: [] };
+    const today = localDateYMD(new Date());
+    const importState = { listas: [], fecha: today };
     const searchCache = {};
     const searchTimers = {};
     contentEl.innerHTML = '';
@@ -4515,31 +6070,51 @@
     const card = el('div', { class: 'nc-card' });
     contentEl.appendChild(card);
     card.innerHTML = '<h3 style="margin:0 0 8px">Importar listas desde Excel</h3>'
-      + '<p style="margin:0 0 12px;font-size:13px;color:#555;line-height:1.45">El archivo puede traer varias aulas juntas. Cada lista empieza en una celda que dice <strong>AULA</strong> y el c\u00f3digo del aula f\u00edsica (AULA K, AULA I, AULA M). Debajo van los estudiantes, con el nombre completo. Se crea un simulacro por cada aula.</p>'
+      + '<p style="margin:0 0 12px;font-size:13px;color:#555;line-height:1.45">El archivo puede ser <strong>Excel</strong> (.xlsx) o <strong>CSV</strong> (.csv) y traer varias aulas juntas. Cada lista empieza en una celda que dice <strong>AULA</strong> y el c\u00f3digo del aula f\u00edsica (AULA K, AULA I, AULA M). Debajo van los estudiantes, con el nombre completo. La <strong>fecha</strong> del examen se aplica a todas las listas creadas.</p>'
       + '<div class="nc-row nc-row-wrap" style="gap:12px;margin-bottom:12px;align-items:flex-end">'
-      + '<div class="nc-field" style="min-width:240px;flex:1"><label>Tipo de examen</label>'
+      + '<div class="nc-field" style="min-width:220px;flex:1"><label>Tipo de examen</label>'
       + '<select id="nc-sim-imp-materia"><option value="">Seleccione examen</option>'
       + materias.map(m => '<option value="' + m.id + '">' + escapeHtml(m.nombre) + '</option>').join('')
       + '</select></div>'
-      + '<div class="nc-field" style="min-width:260px;flex:1"><label>Archivo .xlsx</label>'
-      + '<input type="file" id="nc-sim-imp-file" accept=".xlsx,.xls,.xlsm" /></div>'
+      + '<div class="nc-field"><label>Fecha del examen <span style="color:#b91c1c">*</span></label>'
+      + '<input type="date" id="nc-sim-imp-fecha" value="' + today + '" /></div>'
+      + '<div class="nc-field" style="min-width:240px;flex:1"><label>Archivo Excel o CSV</label>'
+      + '<input type="file" id="nc-sim-imp-file" accept=".xlsx,.xls,.xlsm,.csv,text/csv" /></div>'
       + '<button type="button" class="nc-btn" id="nc-sim-imp-leer">Leer archivo</button></div>'
       + '<p id="nc-sim-imp-msg" style="font-size:13px;color:#666;margin:0 0 8px">Los que coinciden quedan asignados. Si un nombre no coincide, lo vincul\u00e1s a un alumno existente o lo cre\u00e1s, solo si confirm\u00e1s que es nuevo.</p>'
       + '<div id="nc-sim-imp-preview"></div>'
       + '<div id="nc-sim-imp-actions" style="display:none;margin-top:16px"><button type="button" class="nc-btn" id="nc-sim-imp-commit" style="background:#2e7d32">Crear simulacros</button>'
       + '<span id="nc-sim-imp-resumen" style="margin-left:12px;font-size:13px;color:#444"></span></div>';
+    const fechaImp = card.querySelector('#nc-sim-imp-fecha');
+    if (fechaImp) fechaImp.addEventListener('change', () => { importState.fecha = fechaImp.value || ''; });
 
     function aulasDeLista(lista) {
-      const map = new Map();
+      const byId = new Map();
       (aulas || []).forEach(a => {
         const code = codigoAulaFlexible(a);
         const esFisica = getAulasFisicasFromList([a]).length > 0;
-        if (esFisica || code === String(lista.aula_codigo || '').toUpperCase()) map.set(Number(a.id), a);
+        if (esFisica || code === String(lista.aula_codigo || '').toUpperCase()) byId.set(Number(a.id), a);
       });
-      if (lista.aula_id && !map.has(Number(lista.aula_id))) {
-        map.set(Number(lista.aula_id), { id: lista.aula_id, nombre: lista.aula_nombre || lista.aula_codigo || 'Aula' });
+      if (lista.aula_id && !byId.has(Number(lista.aula_id))) {
+        byId.set(Number(lista.aula_id), { id: lista.aula_id, nombre: lista.aula_nombre || lista.aula_codigo || 'Aula' });
       }
-      return Array.from(map.values());
+      // Un código de aula física (K/L/M…) = una opción; preferir el registro “puro” sin grupo.
+      const byCode = new Map();
+      Array.from(byId.values()).forEach(a => {
+        const code = codigoAulaFlexible(a) || String(a.id);
+        const raw = String(a.nombre || '');
+        const esPura = raw.indexOf('->') === -1;
+        const prev = byCode.get(code);
+        if (!prev) {
+          byCode.set(code, a);
+          return;
+        }
+        const prevPura = String(prev.nombre || '').indexOf('->') === -1;
+        if (esPura && !prevPura) byCode.set(code, a);
+      });
+      return Array.from(byCode.values()).sort((a, b) =>
+        String(codigoAulaFlexible(a)).localeCompare(String(codigoAulaFlexible(b)), 'es')
+      );
     }
 
     function filaPendiente(row) {
@@ -4816,7 +6391,12 @@
       btnLeer.addEventListener('click', withButtonLock(btnLeer, async () => {
         const fileInp = card.querySelector('#nc-sim-imp-file');
         const file = fileInp && fileInp.files && fileInp.files[0];
-        if (!file) { alert('Eleg\u00ed un archivo Excel.'); return; }
+        if (!file) { alert('Eleg\u00ed un archivo Excel (.xlsx) o CSV (.csv).'); return; }
+        const nameLower = String(file.name || '').toLowerCase();
+        if (!/\.(xlsx|xls|xlsm|csv)$/.test(nameLower)) {
+          alert('Formato no soportado. Us\u00e1 .xlsx, .xls o .csv');
+          return;
+        }
         const fd = new FormData();
         fd.append('excel', file);
         const msg = card.querySelector('#nc-sim-imp-msg');
@@ -4842,6 +6422,8 @@
       btnCommit.addEventListener('click', withButtonLock(btnCommit, async () => {
         const materiaId = Number((card.querySelector('#nc-sim-imp-materia') || {}).value || 0);
         if (!materiaId) { alert('Seleccion\u00e1 el tipo de examen.'); return; }
+        const fecha = (fechaImp && fechaImp.value) ? fechaImp.value : importState.fecha;
+        if (!fecha) { alert('Indic\u00e1 la fecha del examen.'); return; }
         if (!config.docente_examen_id) { alert('No est\u00e1 configurado el docente Examen.'); return; }
         const listas = importState.listas || [];
         if (!listas.length) { alert('Primero le\u00e9 un archivo.'); return; }
@@ -4859,13 +6441,13 @@
           const ids = (lista.alumnos || []).filter(r => !r.omitir && Number(r.alumno_id)).map(r => Number(r.alumno_id));
           if (!ids.length) { alert(etiqueta + ' qued\u00f3 sin alumnos.'); return; }
         }
-        if (!confirm('\u00bfCrear ' + listas.length + ' simulacro' + (listas.length === 1 ? '' : 's') + ' con estas listas?')) return;
+        if (!confirm('\u00bfCrear ' + listas.length + ' simulacro' + (listas.length === 1 ? '' : 's') + ' para el ' + fecha + '?')) return;
         const creados = [];
         try {
           for (let i = 0; i < listas.length; i++) {
             const lista = listas[i];
             const ids = Array.from(new Set((lista.alumnos || []).filter(r => !r.omitir && Number(r.alumno_id)).map(r => Number(r.alumno_id))));
-            const nombre = [materiaNombre, 'Aula ' + (lista.aula_codigo || ''), lista.fecha || ''].filter(Boolean).join(' \u2014 ').slice(0, 180);
+            const nombre = [materiaNombre, 'Aula ' + (lista.aula_codigo || ''), fecha].filter(Boolean).join(' \u2014 ').slice(0, 180);
             const res = await api('/asistencia/simulacros', {
               method: 'POST',
               body: JSON.stringify({
@@ -4873,6 +6455,7 @@
                 aula_id: Number(lista.aula_id),
                 alumno_ids: ids,
                 nombre: nombre,
+                fecha: fecha,
               }),
             });
             creados.push((res && res.nombre) ? res.nombre : nombre);
@@ -4882,13 +6465,13 @@
           alert('Error al crear: ' + (err && err.message ? err.message : err) + hecho);
           if (creados.length) {
             setActiveSub('simulacro-lista');
-            renderSimulacroLista();
+            renderSimulacroLista(null, fecha);
           }
           return;
         }
-        alert('Listo. Se crearon ' + creados.length + ' simulacro' + (creados.length === 1 ? '' : 's') + ':\n' + creados.join('\n') + '\n\nAl llamar lista, todos entran como presentes.');
+        alert('Listo. Se crearon ' + creados.length + ' simulacro' + (creados.length === 1 ? '' : 's') + ' para ' + fecha + ':\n' + creados.join('\n') + '\n\nAl llamar lista, todos entran como presentes.');
         setActiveSub('simulacro-lista');
-        renderSimulacroLista();
+        renderSimulacroLista(null, fecha);
       }, { loadingText: 'Creando...' }));
     }
   }
@@ -4910,24 +6493,27 @@
     }
     const materias = Array.isArray(config.materias_examen) ? config.materias_examen : [];
     const aulasFisicas = getAulasFisicasFromList(aulas);
+    const today = localDateYMD(new Date());
     const selected = new Map();
     contentEl.innerHTML = '';
     contentEl.appendChild(simulacroBackBtn('Simulacro'));
     const card = el('div', { class: 'nc-card' });
     contentEl.appendChild(card);
     card.innerHTML = '<h3 style="margin:0 0 8px">Crear simulacro</h3>'
-      + '<p style="margin:0 0 14px"><button type="button" class="nc-btn" id="nc-sim-ir-importar" style="background:#fff;color:#333;border:1px solid #ccc;padding:4px 10px;font-size:12px">Importar varias aulas desde Excel</button></p>'
+      + '<p style="margin:0 0 14px"><button type="button" class="nc-btn" id="nc-sim-ir-importar" style="background:#fff;color:#333;border:1px solid #ccc;padding:4px 10px;font-size:12px">Importar varias aulas desde Excel o CSV</button></p>'
       + '<div class="nc-row nc-row-wrap" style="gap:12px;margin-bottom:16px">'
-      + '<div class="nc-field" style="min-width:260px;flex:1"><label>Tipo de examen</label>'
+      + '<div class="nc-field" style="min-width:240px;flex:1"><label>Tipo de examen</label>'
       + '<select id="nc-sim-materia"><option value="">Seleccione examen</option>'
       + materias.map(m => '<option value="' + m.id + '">' + escapeHtml(m.nombre) + '</option>').join('')
       + '</select></div>'
-      + '<div class="nc-field" style="min-width:200px"><label>Docente</label>'
+      + '<div class="nc-field" style="min-width:180px"><label>Docente</label>'
       + '<input type="text" id="nc-sim-docente" value="' + escapeHtml(config.docente_examen_nombre || 'Examen') + '" readonly style="background:#f5f5f5;cursor:not-allowed" /></div>'
-      + '<div class="nc-field" style="min-width:140px"><label>Aula f\u00edsica</label>'
+      + '<div class="nc-field" style="min-width:120px"><label>Aula f\u00edsica</label>'
       + '<select id="nc-sim-aula"><option value="">Seleccione aula</option>'
       + aulasFisicas.map(a => '<option value="' + a.id + '">' + escapeHtml(aulaFisicaCode(a)) + '</option>').join('')
-      + '</select></div></div>'
+      + '</select></div>'
+      + '<div class="nc-field"><label>Fecha del examen <span style="color:#b91c1c">*</span></label>'
+      + '<input type="date" id="nc-sim-fecha" value="' + today + '" /></div></div>'
       + '<p id="nc-sim-crear-msg" style="font-size:13px;color:#666;margin:0 0 12px">Busque alumnos y agr\u00e9guelos a la lista personalizada. El docente para el registro es <strong>Examen</strong> (fijo).</p>'
       + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">'
       + '<div><label style="display:block;margin-bottom:6px;font-weight:600;font-size:13px">Buscar alumnos</label>'
@@ -5002,32 +6588,227 @@
       btnCrear.addEventListener('click', withButtonLock(btnCrear, async () => {
         const materiaId = Number((card.querySelector('#nc-sim-materia') || {}).value || 0);
         const aulaId = Number((card.querySelector('#nc-sim-aula') || {}).value || 0);
+        const fecha = ((card.querySelector('#nc-sim-fecha') || {}).value || '').trim();
         const alumnoIds = Array.from(selected.keys());
         if (!materiaId) { alert('Seleccione el tipo de examen.'); return; }
         if (!aulaId) { alert('Seleccione el aula f\u00edsica.'); return; }
+        if (!fecha) { alert('Indic\u00e1 la fecha del examen.'); return; }
         if (!alumnoIds.length) { alert('Agregue al menos un alumno a la lista.'); return; }
         if (!config.docente_examen_id) { alert('No est\u00e1 configurado el docente Examen.'); return; }
-        if (!confirm('\u00bfCrear el simulacro con ' + alumnoIds.length + ' alumno(s)?')) return;
+        if (!confirm('\u00bfCrear el simulacro con ' + alumnoIds.length + ' alumno(s) para el ' + fecha + '?')) return;
         try {
-          const res = await api('/asistencia/simulacros', { method: 'POST', body: JSON.stringify({ materia_id: materiaId, aula_id: aulaId, alumno_ids: alumnoIds }) });
+          const res = await api('/asistencia/simulacros', {
+            method: 'POST',
+            body: JSON.stringify({ materia_id: materiaId, aula_id: aulaId, alumno_ids: alumnoIds, fecha: fecha }),
+          });
           alert('Simulacro creado: ' + (res.nombre || 'OK') + ' (' + (res.total_alumnos || alumnoIds.length) + ' alumnos). Todos figuran como presentes: quitá el presente a quienes no asistieron y guardá la asistencia.');
           setActiveSub('simulacro-lista');
-          renderSimulacroLista(res && res.id ? res.id : '');
+          renderSimulacroLista(res && res.id ? res.id : '', fecha);
         } catch (e) { alert('Error: ' + e.message); }
       }, { loadingText: 'Creando...' }));
     }
   }
 
-  function simItemPresente(prev) {
-    return { asistio: true, observacion: (prev && prev.observacion) ? prev.observacion : '' };
+  /** Ítem de lista simulacro: por defecto desmarcado (ausente). */
+  function simItemAusente(prev) {
+    return {
+      asistio: false,
+      hora_registro: '',
+      observacion: (prev && prev.observacion) ? prev.observacion : '',
+    };
   }
 
-  async function renderSimulacroLista(preselectId) {
+  /** Hora actual en zona America/Asuncion (HH:MM:SS). */
+  function paraguayNowTime() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/Asuncion',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }).formatToParts(new Date());
+      const get = (t) => (parts.find(p => p.type === t) || {}).value || '00';
+      return get('hour') + ':' + get('minute') + ':' + get('second');
+    } catch (_) {
+      const d = new Date();
+      return String(d.getHours()).padStart(2, '0') + ':'
+        + String(d.getMinutes()).padStart(2, '0') + ':'
+        + String(d.getSeconds()).padStart(2, '0');
+    }
+  }
+
+  function formatHoraCorta(h) {
+    const s = String(h || '').trim();
+    if (!s) return '';
+    const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return s;
+    return String(m[1]).padStart(2, '0') + ':' + m[2];
+  }
+
+  /** Normaliza texto/valor de hora a HH:MM:SS (o '' si inválida). */
+  function normalizeHoraInput(value) {
+    const s = String(value || '').trim();
+    if (!s) return '';
+    const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?$/);
+    if (!m) return '';
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    const sec = m[3] != null ? Number(m[3]) : 0;
+    if (h < 0 || h > 23 || min > 59 || sec > 59) return '';
+    return String(h).padStart(2, '0') + ':'
+      + String(min).padStart(2, '0') + ':'
+      + String(sec).padStart(2, '0');
+  }
+
+  /** Valor para <input type="time"> (HH:MM). */
+  function horaInputValue(h) {
+    return formatHoraCorta(h) || '';
+  }
+
+  function simItemIsPresente(it) {
+    return !!(it && it.asistio === true);
+  }
+
+  // Borrador local de lista simulacro (sobrevive recarga / desconexión temporal)
+  const STORAGE_KEY_SIM_DRAFT = 'nc_asistencia_simulacro_draft';
+  const SIM_DRAFT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+  let simDraftSaveTimer = null;
+
+  function serializeSimItems(itemsMap) {
+    const out = {};
+    Object.keys(itemsMap || {}).forEach(k => {
+      const it = itemsMap[k] || {};
+      const presente = !!it.asistio;
+      out[String(k)] = {
+        asistio: presente,
+        hora_registro: presente ? String(it.hora_registro || '') : '',
+        observacion: String(it.observacion || ''),
+      };
+    });
+    return out;
+  }
+
+  function bloqueItemsHaveData(itemsMap) {
+    const map = itemsMap || {};
+    for (const k of Object.keys(map)) {
+      const it = map[k];
+      if (!it) continue;
+      if (it.asistio === true || it.asistio === 1 || it.asistio === '1') return true;
+      if (String(it.hora_registro || '').trim()) return true;
+      if (String(it.observacion || '').trim()) return true;
+    }
+    return false;
+  }
+
+  function loadSimDraft() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_SIM_DRAFT);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || typeof d !== 'object') return null;
+      if (Number(d.userId) !== getNcUserId()) return null;
+      if (d.savedAt && Date.now() - Number(d.savedAt) > SIM_DRAFT_MAX_AGE_MS) {
+        localStorage.removeItem(STORAGE_KEY_SIM_DRAFT);
+        return null;
+      }
+      if (!d.bloques || typeof d.bloques !== 'object') d.bloques = {};
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearSimDraft() {
+    if (simDraftSaveTimer) {
+      clearTimeout(simDraftSaveTimer);
+      simDraftSaveTimer = null;
+    }
+    try { localStorage.removeItem(STORAGE_KEY_SIM_DRAFT); } catch (_) { /* ignore */ }
+  }
+
+  function serializeSimInvitados(list) {
+    return (list || []).map(a => ({
+      id: Number(a.id),
+      nombres: a.nombres || '',
+      apellidos: a.apellidos || '',
+      ci: a.ci || '',
+      aula_id: a.aula_id || null,
+      aula_nombre: a.aula_nombre || '',
+      invitado: true,
+    })).filter(a => a.id > 0);
+  }
+
+  function clearSimDraftBloque(simulacroId, fecha, bloque) {
+    const d = loadSimDraft();
+    if (!d) return;
+    if (String(d.simulacro_id) !== String(simulacroId) || String(d.fecha || '') !== String(fecha || '')) return;
+    const b = String(bloque);
+    if (d.bloques && d.bloques[b]) delete d.bloques[b];
+    const invitados = Array.isArray(d.invitados) ? d.invitados : [];
+    const still = bloqueItemsHaveData((d.bloques && d.bloques['1']) || {})
+      || bloqueItemsHaveData((d.bloques && d.bloques['2']) || {})
+      || invitados.length > 0;
+    if (!still) {
+      clearSimDraft();
+      return;
+    }
+    d.savedAt = Date.now();
+    try { localStorage.setItem(STORAGE_KEY_SIM_DRAFT, JSON.stringify(d)); } catch (_) { /* ignore */ }
+  }
+
+  function saveSimDraftPayload(payload) {
+    if (!payload || !payload.simulacro_id || !payload.fecha) return;
+    const bloques = payload.bloques || {};
+    const has1 = bloqueItemsHaveData(bloques['1']);
+    const has2 = bloqueItemsHaveData(bloques['2']);
+    const invitados = serializeSimInvitados(payload.invitados || []);
+    if (!has1 && !has2 && !invitados.length) {
+      clearSimDraft();
+      return;
+    }
+    const clean = {
+      userId: getNcUserId(),
+      savedAt: Date.now(),
+      simulacro_id: Number(payload.simulacro_id) || payload.simulacro_id,
+      fecha: String(payload.fecha || ''),
+      sortBy: payload.sortBy || 'apellido',
+      activeBloque: payload.activeBloque === 1 || payload.activeBloque === 2 ? payload.activeBloque : '',
+      invitados,
+      bloques: {
+        '1': has1 ? serializeSimItems(bloques['1']) : {},
+        '2': has2 ? serializeSimItems(bloques['2']) : {},
+      },
+    };
+    try { localStorage.setItem(STORAGE_KEY_SIM_DRAFT, JSON.stringify(clean)); } catch (_) { /* ignore */ }
+  }
+
+  function applySimDraftItemsToState(itemsMap, alumnos) {
+    const out = {};
+    (alumnos || []).forEach(a => {
+      const raw = (itemsMap && (itemsMap[a.id] || itemsMap[String(a.id)])) || null;
+      if (!raw) {
+        out[a.id] = simItemAusente();
+        return;
+      }
+      const presente = !!(raw.asistio === true || raw.asistio === 1 || raw.asistio === '1');
+      out[a.id] = {
+        asistio: presente,
+        hora_registro: presente ? String(raw.hora_registro || '') : '',
+        observacion: String(raw.observacion || ''),
+      };
+    });
+    return out;
+  }
+
+  async function renderSimulacroLista(preselectId, fechaPref) {
     if (!contentEl) return;
     contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
+    const today = localDateYMD(new Date());
+    const fechaInicial = fechaPref || today;
     let simulacros = [];
     try {
-      const res = await api('/asistencia/simulacros');
+      const res = await api('/asistencia/simulacros?fecha=' + encodeURIComponent(fechaInicial));
       if (!isActiveSub('simulacro-lista')) return;
       simulacros = (res && res.items) ? res.items : [];
     } catch (e) {
@@ -5035,16 +6816,18 @@
       contentEl.innerHTML = '<div class="nc-card"><p>Error: ' + escapeHtml(e.message) + '</p></div>';
       return;
     }
-    const today = localDateYMD(new Date());
     const simState = {
       simulacro_id: '',
-      fecha: today,
+      fecha: fechaInicial,
       bloque: '',
       bloquesTomados: { 1: false, 2: false },
       alumnos: [],
+      baseAlumnoIds: {},
       items: {},
+      draftBloques: { 1: {}, 2: {} },
       sortBy: 'apellido',
       simulacro: null,
+      draftRestored: false,
     };
     contentEl.innerHTML = '';
     contentEl.appendChild(simulacroBackBtn('Simulacro'));
@@ -5053,39 +6836,322 @@
     contentEl.appendChild(card);
     card.innerHTML = '<h3 style="margin:0 0 14px">Lista simulacro</h3>'
       + '<div class="nc-row nc-row-wrap" style="gap:12px;margin-bottom:16px;align-items:flex-end">'
-      + '<div class="nc-field" style="min-width:280px;flex:1"><label>Simulacro</label>'
+      + '<div class="nc-field"><label>Fecha del examen</label><input type="date" id="nc-sim-lista-fecha" value="' + fechaInicial + '" /></div>'
+      + '<div class="nc-field" style="min-width:280px;flex:1"><label>Simulacro / aula</label>'
       + '<select id="nc-sim-lista-sel"><option value="">Seleccione un simulacro</option>'
       + simulacros.map(s => '<option value="' + s.id + '">' + escapeHtml(s.nombre) + ' (' + (s.total_alumnos || 0) + ' alumnos)</option>').join('')
       + '</select></div>'
-      + '<div class="nc-field"><label>Fecha</label><input type="date" id="nc-sim-lista-fecha" value="' + today + '" /></div>'
       + '<div class="nc-field"><label>Bloque <span style="color:#b91c1c">*</span></label>'
       + '<select id="nc-sim-lista-bloque" required>'
       + '<option value="" selected>Seleccione el bloque</option>'
       + '<option value="1">Bloque 1</option>'
       + '<option value="2">Bloque 2</option></select></div></div>'
       + '<div id="nc-sim-lista-bloque-hint" style="display:none;margin:-4px 0 12px;font-size:13px;color:#9a3412"></div>'
+      + '<p id="nc-sim-lista-draft-hint" style="display:none;margin:0 0 12px;padding:10px 12px;font-size:13px;color:#555;background:#fff8e1;border:1px solid #ffe082;border-radius:6px;line-height:1.45"></p>'
       + '<div id="nc-sim-lista-meta" style="display:none;margin-bottom:12px;padding:12px;background:#f5f7ff;border-radius:8px;font-size:14px"></div>'
       + '<div id="nc-sim-lista-wrap" style="display:none">'
       + '<div class="nc-row" style="margin-bottom:12px;flex-wrap:wrap;gap:8px;align-items:center">'
       + '<input type="text" id="nc-sim-lista-buscar" placeholder="Buscar en la lista" style="max-width:280px;padding:8px" />'
       + '<select id="nc-sim-lista-orden" style="padding:6px 8px;border:1px solid #ddd;border-radius:4px;font-size:13px">'
       + '<option value="apellido" selected>Ordenar por apellido</option><option value="nombre">Ordenar por nombre</option></select>'
+      + '<button type="button" class="nc-btn" id="nc-sim-lista-invitado" style="background:#fff;color:#333;border:1px solid #ccc">Agregar alumno invitado</button>'
       + '<span id="nc-sim-lista-contador" style="font-weight:600;margin-left:auto"></span></div>'
-      + '<div style="overflow:auto"><table class="nc-table"><thead><tr><th>Nombre</th><th>Apellido</th><th>Asisti\u00f3</th><th>Observaci\u00f3n</th></tr></thead>'
+      + '<div style="overflow:auto"><table class="nc-table"><thead><tr><th>Nombre</th><th>Apellido</th><th>Asisti\u00f3</th><th title="Editable: se puede corregir o cargar al final">Hora entrega</th><th>Observaci\u00f3n</th></tr></thead>'
       + '<tbody id="nc-sim-lista-tbody"></tbody></table></div>'
       + '<div class="nc-row" style="margin-top:16px;gap:8px;flex-wrap:wrap;align-items:center">'
       + '<button type="button" class="nc-btn" id="nc-sim-lista-guardar">Guardar asistencia (llamar lista)</button>'
       + '<button type="button" class="nc-btn" id="nc-sim-lista-ir-mias" style="display:none;background:#fff;color:#333;border:1px solid #ccc">Ir a Mis asistencias</button></div></div>'
-      + '<p id="nc-sim-lista-msg" style="opacity:.8">Seleccione un simulacro y el bloque (1 o 2). Los alumnos entran como presentes: quitá el presente a quienes no asistieron y guardá.</p>';
+      + '<p id="nc-sim-lista-msg" style="opacity:.8">Eleg\u00ed la fecha del examen: solo se listan los simulacros de ese d\u00eda. Despu\u00e9s seleccion\u00e1 la lista/aula y el bloque.</p>';
     const sel = card.querySelector('#nc-sim-lista-sel');
     const meta = card.querySelector('#nc-sim-lista-meta');
     const wrap = card.querySelector('#nc-sim-lista-wrap');
     const msg = card.querySelector('#nc-sim-lista-msg');
+    const draftHint = card.querySelector('#nc-sim-lista-draft-hint');
     const tbody = card.querySelector('#nc-sim-lista-tbody');
     const fechaInp = card.querySelector('#nc-sim-lista-fecha');
     const bloqueSel = card.querySelector('#nc-sim-lista-bloque');
     const bloqueHint = card.querySelector('#nc-sim-lista-bloque-hint');
     const btnIrMias = card.querySelector('#nc-sim-lista-ir-mias');
+
+    function snapshotCurrentBloqueToDraft() {
+      const b = Number(simState.bloque);
+      if (b !== 1 && b !== 2) return;
+      simState.draftBloques[b] = serializeSimItems(simState.items);
+    }
+
+    function getSimInvitadosActuales() {
+      return (simState.alumnos || []).filter(a => {
+        const id = Number(a.id);
+        return id > 0 && !simState.baseAlumnoIds[id];
+      });
+    }
+
+    function buildCurrentSimDraftPayload() {
+      snapshotCurrentBloqueToDraft();
+      return {
+        simulacro_id: simState.simulacro_id,
+        fecha: (fechaInp && fechaInp.value) || simState.fecha || '',
+        sortBy: simState.sortBy || 'apellido',
+        activeBloque: simState.bloque === 1 || simState.bloque === 2 ? simState.bloque : '',
+        invitados: getSimInvitadosActuales(),
+        bloques: {
+          '1': simState.draftBloques[1] || {},
+          '2': simState.draftBloques[2] || {},
+        },
+      };
+    }
+
+    function saveSimDraftImmediate() {
+      if (!isActiveSub('simulacro-lista')) return;
+      if (!simState.simulacro_id) return;
+      if (!simState.alumnos.length && !getSimInvitadosActuales().length) return;
+      saveSimDraftPayload(buildCurrentSimDraftPayload());
+      updateSimDraftHint();
+    }
+
+    function mergeInvitadosFromDraft(draft) {
+      const invitados = (draft && Array.isArray(draft.invitados)) ? draft.invitados : [];
+      if (!invitados.length) return;
+      const existing = new Set(simState.alumnos.map(a => Number(a.id)));
+      invitados.forEach(a => {
+        const id = Number(a.id);
+        if (!id || existing.has(id)) return;
+        simState.alumnos.push({
+          id,
+          nombres: a.nombres || '',
+          apellidos: a.apellidos || '',
+          ci: a.ci || '',
+          aula_id: a.aula_id || null,
+          aula_nombre: a.aula_nombre || '',
+          invitado: true,
+        });
+        existing.add(id);
+        if (!simState.items[id]) simState.items[id] = simItemAusente();
+      });
+    }
+
+    function openSimAgregarInvitadoModal() {
+      if (!simState.simulacro_id || !simState.alumnos) {
+        alert('Seleccioná un simulacro primero.');
+        return;
+      }
+      const modal = el('div', { class: 'nc-modal-overlay' });
+      modal.innerHTML = `
+        <div class="nc-modal nc-modal-scroll" style="max-width:600px;width:100%;background:#fff;border-radius:8px;box-shadow:0 4px 20px rgba(0,0,0,0.12)">
+          <div class="nc-modal-header" style="padding:16px 20px;border-bottom:1px solid #e0e0e0;background:#fff;border-radius:8px 8px 0 0;display:flex;align-items:center;justify-content:space-between">
+            <h3 style="margin:0;font-size:18px;font-weight:600;color:#333">Agregar alumno invitado</h3>
+            <button type="button" class="nc-modal-close" style="color:#555;font-size:24px;font-weight:bold;background:transparent;border:none;cursor:pointer;padding:0;width:32px;height:32px;display:flex;align-items:center;justify-content:center;line-height:1">&times;</button>
+          </div>
+          <div class="nc-modal-body" style="padding:20px;max-height:calc(90vh - 160px);overflow-y:auto">
+            <p style="margin:0 0 8px;color:#555;font-size:14px">Buscá por CI, nombre o apellido para agregar un alumno que no está en esta lista de simulacro.</p>
+            <input type="text" id="nc-sim-extra-search" placeholder="Buscar por CI, nombre o apellido" style="width:100%;padding:8px 10px;border:1px solid #ddd;border-radius:6px;font-size:14px;margin-bottom:12px" />
+            <div id="nc-sim-extra-results" style="min-height:40px;font-size:14px;color:#555"></div>
+          </div>
+          <div class="nc-modal-footer" style="padding:12px 20px;border-top:1px solid #e0e0e0;background:#fafafa;border-radius:0 0 8px 8px;display:flex;justify-content:flex-end;gap:10px">
+            <button type="button" class="nc-btn nc-modal-close-btn" style="background:#fff;color:#333;padding:8px 18px;border:1px solid #333;border-radius:6px;cursor:pointer">Cerrar</button>
+          </div>
+        </div>
+      `;
+      const close = () => modal.remove();
+      modal.onclick = (e) => { if (e.target === modal) close(); };
+      const btnClose = modal.querySelector('.nc-modal-close-btn');
+      const btnX = modal.querySelector('.nc-modal-close');
+      if (btnClose) btnClose.onclick = close;
+      if (btnX) btnX.onclick = close;
+      document.body.appendChild(modal);
+
+      const searchInput = modal.querySelector('#nc-sim-extra-search');
+      const resultsEl = modal.querySelector('#nc-sim-extra-results');
+      let timer = null;
+
+      async function doSearch(term) {
+        const q = (term || '').trim();
+        if (q.length < 3) {
+          resultsEl.innerHTML = '<p style="margin:8px 0;color:#777">Escribí al menos 3 caracteres para buscar.</p>';
+          return;
+        }
+        resultsEl.innerHTML = '<p style="margin:8px 0;color:#777">Buscando...</p>';
+        try {
+          const res = await api('/alumnos?search=' + encodeURIComponent(q) + '&order_by=apellidos&order=ASC');
+          const items = (res && res.items) ? res.items : (Array.isArray(res) ? res : []);
+          if (!items.length) {
+            resultsEl.innerHTML = '<p style="margin:8px 0;color:#777">No se encontraron alumnos con ese criterio.</p>';
+            return;
+          }
+          resultsEl.innerHTML = items.map(a => {
+            const ya = simState.alumnos.some(x => Number(x.id) === Number(a.id));
+            const esBase = !!simState.baseAlumnoIds[Number(a.id)];
+            const extraLabel = ya
+              ? (esBase ? ' • Ya en la lista' : ' • Ya agregado (invitado)')
+              : '';
+            return `
+              <div data-alumno-id="${a.id}" style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid #eee">
+                <div>
+                  <div style="font-weight:500">${escapeHtml(((a.nombres || '') + ' ' + (a.apellidos || '')).trim() || '-')}</div>
+                  <div style="font-size:12px;color:#666">CI: ${escapeHtml(a.ci || '-')}<span style="color:#999">${extraLabel}</span></div>
+                </div>
+                ${ya ? '<span style="font-size:12px;color:#999">Ya en lista</span>' : '<button type="button" class="nc-btn" data-add-sim-invitado="' + a.id + '" style="padding:4px 10px;font-size:12px">Agregar</button>'}
+              </div>
+            `;
+          }).join('');
+          resultsEl.querySelectorAll('[data-add-sim-invitado]').forEach(btn => {
+            btn.onclick = () => {
+              const id = Number(btn.getAttribute('data-add-sim-invitado'));
+              const alumno = items.find(x => Number(x.id) === id);
+              if (!alumno) return;
+              if (simState.alumnos.some(x => Number(x.id) === id)) {
+                close();
+                return;
+              }
+              simState.alumnos.push({
+                id: Number(alumno.id),
+                nombres: alumno.nombres || '',
+                apellidos: alumno.apellidos || '',
+                ci: alumno.ci || '',
+                aula_id: alumno.aula_id || null,
+                aula_nombre: alumno.aula_nombre || '',
+                invitado: true,
+              });
+              // Entra desmarcado; si lo marcan, se registra la hora.
+              simState.items[id] = simItemAusente();
+              // También dejarlo disponible en el otro bloque (como ausente si no hay draft).
+              [1, 2].forEach(b => {
+                const map = simState.draftBloques[b] || {};
+                if (!map[id] && !map[String(id)]) {
+                  map[String(id)] = { asistio: false, hora_registro: '', observacion: '' };
+                  simState.draftBloques[b] = map;
+                }
+              });
+              simState.draftRestored = false;
+              renderSimListaTable();
+              scheduleSimDraftSave();
+              close();
+            };
+          });
+        } catch (e) {
+          resultsEl.innerHTML = '<p style="margin:8px 0;color:#b00">Error al buscar: ' + escapeHtml(e && e.message ? e.message : String(e)) + '</p>';
+        }
+      }
+
+      if (searchInput) {
+        searchInput.addEventListener('input', () => {
+          const value = searchInput.value || '';
+          if (timer) clearTimeout(timer);
+          timer = setTimeout(() => doSearch(value), 350);
+        });
+        searchInput.focus();
+      }
+      doSearch('');
+    }
+
+    function scheduleSimDraftSave() {
+      if (simDraftSaveTimer) clearTimeout(simDraftSaveTimer);
+      simDraftSaveTimer = setTimeout(() => {
+        simDraftSaveTimer = null;
+        saveSimDraftImmediate();
+      }, 300);
+    }
+
+    function updateSimDraftHint(restored) {
+      if (!draftHint) return;
+      const d = loadSimDraft();
+      const same = d
+        && String(d.simulacro_id) === String(simState.simulacro_id)
+        && String(d.fecha || '') === String((fechaInp && fechaInp.value) || simState.fecha || '');
+      const hasInv = same && Array.isArray(d.invitados) && d.invitados.length > 0;
+      const hasData = same && (
+        bloqueItemsHaveData((d.bloques && d.bloques['1']) || {})
+        || bloqueItemsHaveData((d.bloques && d.bloques['2']) || {})
+        || hasInv
+        || getSimInvitadosActuales().length > 0
+      );
+      if (!hasData && !restored) {
+        draftHint.style.display = 'none';
+        draftHint.textContent = '';
+        return;
+      }
+      draftHint.style.display = 'block';
+      if (restored || simState.draftRestored) {
+        draftHint.style.background = '#e8f5e9';
+        draftHint.style.borderColor = '#a5d6a7';
+        draftHint.textContent = 'Borrador recuperado en este dispositivo (horas de Bloque 1/2 e invitados). Revisá y pulsá «Guardar asistencia» para registrar en el servidor.';
+        return;
+      }
+      draftHint.style.background = '#fff8e1';
+      draftHint.style.borderColor = '#ffe082';
+      draftHint.textContent = 'Los cambios (presentes, hora e invitados) se guardan solos en este dispositivo por Bloque 1 y 2. Si se corta la conexión o recargás, no se pierden hasta pulsar «Guardar asistencia».';
+    }
+
+    function loadItemsForBloque(bloque) {
+      const b = Number(bloque);
+      if (b !== 1 && b !== 2) {
+        simState.items = {};
+        simState.alumnos.forEach(a => { simState.items[a.id] = simItemAusente(); });
+        return;
+      }
+      const fromDraft = simState.draftBloques[b] || {};
+      simState.items = applySimDraftItemsToState(fromDraft, simState.alumnos);
+    }
+
+    function hydrateDraftForCurrentSim() {
+      simState.draftBloques = { 1: {}, 2: {} };
+      simState.draftRestored = false;
+      const d = loadSimDraft();
+      const fecha = (fechaInp && fechaInp.value) || simState.fecha || '';
+      if (!d || String(d.simulacro_id) !== String(simState.simulacro_id) || String(d.fecha || '') !== String(fecha)) {
+        updateSimDraftHint();
+        return null;
+      }
+      simState.draftBloques[1] = serializeSimItems((d.bloques && d.bloques['1']) || {});
+      simState.draftBloques[2] = serializeSimItems((d.bloques && d.bloques['2']) || {});
+      if (d.sortBy === 'nombre' || d.sortBy === 'apellido') simState.sortBy = d.sortBy;
+      const hasInv = Array.isArray(d.invitados) && d.invitados.length > 0;
+      const hasAny = bloqueItemsHaveData(simState.draftBloques[1])
+        || bloqueItemsHaveData(simState.draftBloques[2])
+        || hasInv;
+      if (hasAny) simState.draftRestored = true;
+      updateSimDraftHint(!!hasAny);
+      return d;
+    }
+    function fillSimulacroOptions(items) {
+      if (!sel) return;
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">Seleccione un simulacro</option>'
+        + (items || []).map(s => '<option value="' + s.id + '">' + escapeHtml(s.nombre) + ' (' + (s.total_alumnos || 0) + ' alumnos)</option>').join('');
+      if (cur && (items || []).some(s => String(s.id) === String(cur))) sel.value = cur;
+      else sel.value = '';
+    }
+    async function reloadSimulacrosPorFecha(fecha) {
+      simState.fecha = fecha || '';
+      fillSimulacroOptions([]);
+      simState.simulacro = null;
+      simState.simulacro_id = '';
+      simState.alumnos = [];
+      simState.items = {};
+      simState.draftBloques = { 1: {}, 2: {} };
+      simState.draftRestored = false;
+      setBloque('', { skipDraftSwap: true });
+      if (wrap) wrap.style.display = 'none';
+      if (meta) meta.style.display = 'none';
+      if (!fecha) {
+        if (msg) { msg.style.display = 'block'; msg.textContent = 'Seleccion\u00e1 la fecha del examen para ver las listas.'; }
+        updateSimDraftHint();
+        return;
+      }
+      if (msg) { msg.style.display = 'block'; msg.textContent = 'Cargando listas del ' + fecha + '...'; }
+      try {
+        const res = await api('/asistencia/simulacros?fecha=' + encodeURIComponent(fecha));
+        const items = (res && res.items) ? res.items : [];
+        fillSimulacroOptions(items);
+        if (!items.length) {
+          if (msg) msg.textContent = 'No hay simulacros para el ' + fecha + '. Pedile a administraci\u00f3n que cree o importe las listas con esa fecha.';
+        } else if (msg) {
+          msg.textContent = items.length + ' lista' + (items.length === 1 ? '' : 's') + ' para el ' + fecha + '. Eleg\u00ed el simulacro/aula y el bloque.';
+        }
+      } catch (e) {
+        if (msg) msg.textContent = 'Error al cargar: ' + e.message;
+      }
+    }
     function bloqueTomadoMsg(bloque) {
       return 'El Bloque ' + bloque + ' de este simulacro ya est\u00e1 registrado para esa fecha. No se puede volver a cargar. '
         + 'And\u00e1 a Mis asistencias registradas para editarlo, o pedile a un administrador que lo modifique.';
@@ -5166,20 +7232,26 @@
         + ' \u00b7 Docente: ' + escapeHtml(data.docente_nombre || 'Examen')
         + ((bloque === 1 || bloque === 2) ? (' \u00b7 Registrando ' + bloqueLabel) : ' \u00b7 Elegí el bloque obligatorio') + '</span>';
     }
-    function resetListaPresentes() {
-      simState.alumnos.forEach(a => { simState.items[a.id] = simItemPresente(); });
+    function resetListaAusentes() {
+      const b = Number(simState.bloque);
+      simState.alumnos.forEach(a => { simState.items[a.id] = simItemAusente(); });
+      if (b === 1 || b === 2) simState.draftBloques[b] = {};
       renderSimListaTable();
     }
     function setBloque(n, opts) {
       const allowTaken = !!(opts && opts.allowTaken);
+      const skipDraftSwap = !!(opts && opts.skipDraftSwap);
       if (n === '' || n == null) {
+        if (!skipDraftSwap) snapshotCurrentBloqueToDraft();
         simState.bloque = '';
         if (bloqueSel) bloqueSel.value = '';
         updateSimListaMeta();
+        scheduleSimDraftSave();
         return true;
       }
       const bloque = Number(n) === 2 ? 2 : (Number(n) === 1 ? 1 : 0);
       if (bloque !== 1 && bloque !== 2) {
+        if (!skipDraftSwap) snapshotCurrentBloqueToDraft();
         simState.bloque = '';
         if (bloqueSel) bloqueSel.value = '';
         updateSimListaMeta();
@@ -5190,9 +7262,34 @@
         if (bloqueSel) bloqueSel.value = String(simState.bloque || '');
         return false;
       }
+      if (!skipDraftSwap && Number(simState.bloque) !== bloque) {
+        const prev = Number(simState.bloque);
+        // Si ya había un bloque activo, guardar ese borrador. Si venía vacío,
+        // conservar las marcas actuales como inicio del bloque elegido.
+        if (prev === 1 || prev === 2) {
+          snapshotCurrentBloqueToDraft();
+          simState.bloque = bloque;
+          if (bloqueSel) bloqueSel.value = String(bloque);
+          loadItemsForBloque(bloque);
+        } else {
+          simState.bloque = bloque;
+          if (bloqueSel) bloqueSel.value = String(bloque);
+          // Si el borrador del bloque destino tiene datos, usarlo; si no, dejar marcas actuales.
+          if (bloqueItemsHaveData(simState.draftBloques[bloque] || {})) {
+            loadItemsForBloque(bloque);
+          } else {
+            simState.draftBloques[bloque] = serializeSimItems(simState.items);
+          }
+        }
+        renderSimListaTable();
+        updateSimListaMeta();
+        scheduleSimDraftSave();
+        return true;
+      }
       simState.bloque = bloque;
       if (bloqueSel) bloqueSel.value = String(bloque);
       updateSimListaMeta();
+      scheduleSimDraftSave();
       return true;
     }
     function renderSimListaTable() {
@@ -5207,33 +7304,90 @@
         ? String(a.nombres || '').localeCompare(String(b.nombres || ''), 'es')
         : String(a.apellidos || '').localeCompare(String(b.apellidos || ''), 'es'));
       const cont = card.querySelector('#nc-sim-lista-contador');
-      if (cont) cont.textContent = filtered.filter(a => (simState.items[a.id] || {}).asistio !== false).length + '/' + filtered.length + ' presentes';
+      const countPresentes = () => filtered.filter(a => simItemIsPresente(simState.items[a.id])).length;
+      if (cont) cont.textContent = countPresentes() + '/' + filtered.length + ' presentes';
       tbody.innerHTML = filtered.map(a => {
-        const st = simState.items[a.id] || simItemPresente();
-        const activo = st.asistio !== false;
+        const st = simState.items[a.id] || simItemAusente();
+        const activo = simItemIsPresente(st);
+        const horaVal = activo ? horaInputValue(st.hora_registro) : '';
+        const esInvitado = !simState.baseAlumnoIds[Number(a.id)];
         const toggleId = 'nc-sim-toggle-' + a.id;
-        return '<tr data-alumno-id="' + a.id + '"><td>' + escapeHtml(a.nombres || '') + '</td><td>' + escapeHtml(a.apellidos || '') + '</td>'
+        const nombreCell = escapeHtml(a.nombres || '')
+          + (esInvitado
+            ? ' <span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;background:#eef2ff;color:#3730a3;font-size:11px;font-weight:600">Invitado</span>'
+            : '');
+        return '<tr data-alumno-id="' + a.id + '"><td>' + nombreCell + '</td><td>' + escapeHtml(a.apellidos || '') + '</td>'
           + '<td class="nc-asis-acciones" style="text-align:center">'
           + '<label class="nc-toggle-switch" title="' + (activo ? 'Presente' : 'Ausente') + '">'
           + '<input type="checkbox" id="' + toggleId + '" data-sim-asistio="' + a.id + '"' + (activo ? ' checked' : '') + ' />'
           + '<span class="nc-toggle-slider"></span></label></td>'
+          + '<td class="nc-sim-hora-cell" style="text-align:center;white-space:nowrap">'
+          + (activo
+            ? '<input type="time" data-sim-hora="' + a.id + '" value="' + escapeHtml(horaVal) + '" title="Editable: corregí o cargá la hora de entrega" style="width:118px;padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-variant-numeric:tabular-nums" />'
+            : '<span style="color:#aaa">—</span>')
+          + '</td>'
           + '<td><input type="text" data-obs="' + a.id + '" value="' + escapeHtml(st.observacion || '') + '" style="width:100%;padding:4px 8px;border:1px solid #ddd;border-radius:4px" placeholder="Observaci\u00f3n" /></td></tr>';
       }).join('');
       tbody.querySelectorAll('input[type="checkbox"][data-sim-asistio]').forEach(toggle => {
         toggle.onchange = function () {
           const aid = Number(toggle.getAttribute('data-sim-asistio'));
-          if (!simState.items[aid]) simState.items[aid] = simItemPresente();
-          simState.items[aid].asistio = !!toggle.checked;
+          if (!simState.items[aid]) simState.items[aid] = simItemAusente();
+          const checked = !!toggle.checked;
+          simState.items[aid].asistio = checked;
+          // Desmarcar: borra hora. Remarcar: propone hora actual (editable después).
+          if (checked) {
+            simState.items[aid].hora_registro = paraguayNowTime();
+          } else {
+            simState.items[aid].hora_registro = '';
+          }
           const label = toggle.closest('label');
-          if (label) label.title = toggle.checked ? 'Presente' : 'Ausente';
-          if (cont) cont.textContent = filtered.filter(a => (simState.items[a.id] || {}).asistio !== false).length + '/' + filtered.length + ' presentes';
+          if (label) label.title = checked ? 'Presente' : 'Ausente';
+          const row = toggle.closest('tr');
+          const horaCell = row && row.querySelector('.nc-sim-hora-cell');
+          if (horaCell) {
+            if (checked) {
+              const hv = horaInputValue(simState.items[aid].hora_registro);
+              horaCell.innerHTML = '<input type="time" data-sim-hora="' + aid + '" value="' + escapeHtml(hv) + '" title="Editable: corregí o cargá la hora de entrega" style="width:118px;padding:4px 6px;border:1px solid #ddd;border-radius:4px;font-variant-numeric:tabular-nums" />';
+              const horaInp = horaCell.querySelector('input[data-sim-hora]');
+              if (horaInp) bindSimHoraInput(horaInp);
+            } else {
+              horaCell.innerHTML = '<span style="color:#aaa">—</span>';
+            }
+          }
+          if (cont) cont.textContent = countPresentes() + '/' + filtered.length + ' presentes';
+          simState.draftRestored = false;
+          scheduleSimDraftSave();
         };
       });
+      function bindSimHoraInput(inp) {
+        const applyHora = () => {
+          const aid = Number(inp.getAttribute('data-sim-hora'));
+          if (!simState.items[aid]) simState.items[aid] = simItemAusente();
+          if (!simItemIsPresente(simState.items[aid])) return;
+          const norm = normalizeHoraInput(inp.value);
+          if (!norm) {
+            // Si borran la hora estando presente, volver a proponer la actual.
+            const fallback = paraguayNowTime();
+            simState.items[aid].hora_registro = fallback;
+            inp.value = horaInputValue(fallback);
+          } else {
+            simState.items[aid].hora_registro = norm;
+            inp.value = horaInputValue(norm);
+          }
+          simState.draftRestored = false;
+          scheduleSimDraftSave();
+        };
+        inp.onchange = applyHora;
+        inp.onblur = applyHora;
+      }
+      tbody.querySelectorAll('input[data-sim-hora]').forEach(bindSimHoraInput);
       tbody.querySelectorAll('[data-obs]').forEach(inp => {
         inp.onchange = inp.oninput = () => {
           const aid = Number(inp.getAttribute('data-obs'));
-          if (!simState.items[aid]) simState.items[aid] = simItemPresente();
+          if (!simState.items[aid]) simState.items[aid] = simItemAusente();
           simState.items[aid].observacion = inp.value.trim();
+          simState.draftRestored = false;
+          scheduleSimDraftSave();
         };
       });
     }
@@ -5243,10 +7397,15 @@
         if (meta) meta.style.display = 'none';
         simState.simulacro = null;
         simState.simulacro_id = '';
+        simState.alumnos = [];
+        simState.baseAlumnoIds = {};
         simState.bloquesTomados = { 1: false, 2: false };
-        setBloque('');
+        simState.draftBloques = { 1: {}, 2: {} };
+        simState.draftRestored = false;
+        setBloque('', { skipDraftSwap: true });
         refreshBloqueSelectOptions();
-        if (msg) { msg.style.display = 'block'; msg.textContent = 'Seleccione un simulacro y el bloque (1 o 2). Los alumnos entran como presentes: quitá el presente a quienes no asistieron y guardá.'; }
+        updateSimDraftHint();
+        if (msg) { msg.style.display = 'block'; msg.textContent = 'Seleccione un simulacro y el bloque (1 o 2). La lista arranca desmarcada: marcá presente a quienes asistan (se registra la hora de Paraguay) y guardá.'; }
         return;
       }
       if (msg) msg.style.display = 'none';
@@ -5254,13 +7413,38 @@
         const data = await api('/asistencia/simulacros/' + encodeURIComponent(id));
         simState.simulacro = data;
         simState.simulacro_id = id;
-        simState.alumnos = Array.isArray(data.alumnos) ? data.alumnos : [];
+        simState.fecha = (fechaInp && fechaInp.value) || simState.fecha;
+        const baseAlumnos = Array.isArray(data.alumnos) ? data.alumnos : [];
+        simState.baseAlumnoIds = {};
+        baseAlumnos.forEach(a => { simState.baseAlumnoIds[Number(a.id)] = true; });
+        simState.alumnos = baseAlumnos.slice();
+        const draft = hydrateDraftForCurrentSim();
         simState.items = {};
-        simState.alumnos.forEach(a => { simState.items[a.id] = simItemPresente(); });
-        setBloque('');
+        simState.alumnos.forEach(a => { simState.items[a.id] = simItemAusente(); });
+        mergeInvitadosFromDraft(draft);
+        setBloque('', { skipDraftSwap: true });
         await loadBloquesTomados();
         if (wrap) wrap.style.display = 'block';
+        const ordenListaEl = card.querySelector('#nc-sim-lista-orden');
+        if (ordenListaEl) ordenListaEl.value = simState.sortBy === 'nombre' ? 'nombre' : 'apellido';
+        // Restaurar bloque activo del borrador si sigue disponible.
+        let restoredBloque = '';
+        if (draft && (draft.activeBloque === 1 || draft.activeBloque === 2)
+          && !simState.bloquesTomados[draft.activeBloque]
+          && (bloqueItemsHaveData(simState.draftBloques[draft.activeBloque] || {})
+            || (Array.isArray(draft.invitados) && draft.invitados.length > 0))) {
+          restoredBloque = draft.activeBloque;
+        } else if (bloqueItemsHaveData(simState.draftBloques[1]) && !simState.bloquesTomados[1]) {
+          restoredBloque = 1;
+        } else if (bloqueItemsHaveData(simState.draftBloques[2]) && !simState.bloquesTomados[2]) {
+          restoredBloque = 2;
+        }
+        if (restoredBloque) {
+          setBloque(restoredBloque, { skipDraftSwap: true });
+          loadItemsForBloque(restoredBloque);
+        }
         renderSimListaTable();
+        updateSimDraftHint(!!simState.draftRestored);
       } catch (e) {
         if (msg) { msg.style.display = 'block'; msg.textContent = 'Error: ' + e.message; }
         if (wrap) wrap.style.display = 'none';
@@ -5268,15 +7452,24 @@
     }
     if (sel) sel.addEventListener('change', () => loadSimulacro(sel.value));
     if (fechaInp) fechaInp.addEventListener('change', async () => {
-      simState.fecha = fechaInp.value;
-      setBloque('');
-      await loadBloquesTomados();
+      saveSimDraftImmediate();
+      await reloadSimulacrosPorFecha(fechaInp.value);
+      const dFecha = loadSimDraft();
+      if (dFecha && String(dFecha.fecha || '') === String(fechaInp.value || '')
+        && dFecha.simulacro_id && sel
+        && Array.from(sel.options).some(o => String(o.value) === String(dFecha.simulacro_id))) {
+        sel.value = String(dFecha.simulacro_id);
+        await loadSimulacro(sel.value);
+        return;
+      }
+      updateSimDraftHint();
     });
     if (bloqueSel) bloqueSel.addEventListener('change', () => {
       if (!setBloque(bloqueSel.value)) return;
     });
     if (btnIrMias) {
       btnIrMias.addEventListener('click', () => {
+        saveSimDraftImmediate();
         setActiveSub('mis-asistencias');
         renderSub('mis-asistencias');
       });
@@ -5287,6 +7480,18 @@
     if (ordenLista) ordenLista.addEventListener('change', () => {
       simState.sortBy = ordenLista.value === 'nombre' ? 'nombre' : 'apellido';
       renderSimListaTable();
+      scheduleSimDraftSave();
+    });
+    const btnInvitado = card.querySelector('#nc-sim-lista-invitado');
+    if (btnInvitado) btnInvitado.addEventListener('click', openSimAgregarInvitadoModal);
+    const onSimDraftFlush = () => {
+      if (!isActiveSub('simulacro-lista')) return;
+      if (!simState.simulacro_id) return;
+      saveSimDraftImmediate();
+    };
+    window.addEventListener('beforeunload', onSimDraftFlush);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') onSimDraftFlush();
     });
     const btnGuardar = card.querySelector('#nc-sim-lista-guardar');
     if (btnGuardar) {
@@ -5306,11 +7511,18 @@
           return;
         }
         if (!confirm('\u00bfGuardar la asistencia del Bloque ' + bloque + '?')) return;
-        const items = simState.alumnos.map(a => ({
-          alumno_id: a.id,
-          asistio: (simState.items[a.id] || {}).asistio !== false ? 1 : 0,
-          observacion: (simState.items[a.id] || {}).observacion || '',
-        }));
+        // Asegurar borrador actualizado por si falla la red al guardar.
+        saveSimDraftImmediate();
+        const items = simState.alumnos.map(a => {
+          const st = simState.items[a.id] || {};
+          const presente = simItemIsPresente(st);
+          return {
+            alumno_id: a.id,
+            asistio: presente ? 1 : 0,
+            hora_registro: presente ? (st.hora_registro || paraguayNowTime()) : null,
+            observacion: st.observacion || '',
+          };
+        });
         try {
           await api('/asistencia/sesiones', {
             method: 'POST',
@@ -5325,31 +7537,57 @@
             }),
           });
           simState.bloquesTomados[bloque] = true;
-          resetListaPresentes();
+          simState.draftBloques[bloque] = {};
+          clearSimDraftBloque(simState.simulacro_id, fecha, bloque);
+          // Si el otro bloque también ya está registrado, limpiar borrador completo (incl. invitados).
+          const otro = bloque === 1 ? 2 : 1;
+          if (simState.bloquesTomados[otro]) {
+            clearSimDraft();
+          }
+          resetListaAusentes();
+          simState.draftRestored = false;
+          updateSimDraftHint();
           if (bloque === 1 && !simState.bloquesTomados[2]) {
-            const pasar = confirm('Bloque 1 guardado. \u00bfPasar a Bloque 2 ahora? (misma lista; perillas de nuevo en presente)');
+            const pasar = confirm('Bloque 1 guardado. \u00bfPasar a Bloque 2 ahora? (misma lista; perillas de nuevo desmarcadas; los invitados se mantienen)');
             if (pasar) {
-              setBloque(2);
+              // Cargar borrador de Bloque 2 si existía, o lista vacía (invitados siguen en alumnos).
+              setBloque(2, { skipDraftSwap: true });
+              loadItemsForBloque(2);
+              renderSimListaTable();
               refreshBloqueSelectOptions();
-              alert('Listo para Bloque 2. Marcá ausentes y guardá de nuevo.');
+              scheduleSimDraftSave();
+              alert('Listo para Bloque 2. Marcá presentes al llegar (se registra la hora) y guardá de nuevo.');
             } else {
-              setBloque('');
+              setBloque('', { skipDraftSwap: true });
               refreshBloqueSelectOptions();
               alert('Asistencia del Bloque 1 guardada. Para corregirla us\u00e1 Mis asistencias registradas.');
             }
           } else {
-            setBloque('');
+            setBloque('', { skipDraftSwap: true });
             refreshBloqueSelectOptions();
             alert('Asistencia del Bloque ' + bloque + ' guardada. Para corregirla us\u00e1 Mis asistencias registradas o pedile a un administrador.');
           }
         } catch (e) {
-          alert('Error al guardar: ' + e.message);
+          // Si falla (p. ej. desconexión), el borrador local queda intacto con las horas.
+          saveSimDraftImmediate();
+          alert('Error al guardar: ' + e.message + '\n\nTus marcas y horas quedaron guardadas en este dispositivo. Cuando vuelva la conexión, abrí de nuevo esta lista y guardá.');
           await loadBloquesTomados();
+          updateSimDraftHint();
         }
       }, { loadingText: 'Guardando...' }));
     }
-    if (!simulacros.length && msg) msg.textContent = 'No hay simulacros creados. Us\u00e1 "Crear simulacro" primero.';
-    if (preselectId && sel) {
+    if (!simulacros.length && msg) {
+      msg.textContent = 'No hay simulacros para el ' + fechaInicial
+        + '. Pedile a administraci\u00f3n que cree o importe las listas con esa fecha.';
+    }
+    // Si hay borrador de esta fecha, preseleccionar simulacro.
+    const existingDraft = loadSimDraft();
+    if (!preselectId && existingDraft && String(existingDraft.fecha || '') === String(fechaInicial)
+      && existingDraft.simulacro_id && sel
+      && Array.from(sel.options).some(o => String(o.value) === String(existingDraft.simulacro_id))) {
+      sel.value = String(existingDraft.simulacro_id);
+      loadSimulacro(sel.value);
+    } else if (preselectId && sel) {
       sel.value = String(preselectId);
       if (sel.value) loadSimulacro(sel.value);
     }

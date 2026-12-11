@@ -11,7 +11,7 @@ class NC_Asistencia_DB {
 
   /** Versión del esquema de asistencia (incrementar al agregar tablas/columnas). */
   public static function schema_version(): string {
-    return '1.2.1';
+    return '1.4.0';
   }
 
   /**
@@ -140,6 +140,7 @@ class NC_Asistencia_DB {
       asistencia_id BIGINT UNSIGNED NOT NULL,
       alumno_id BIGINT UNSIGNED NOT NULL,
       asistio TINYINT(1) NOT NULL DEFAULT 1,
+      hora_registro TIME NULL,
       observacion TEXT NULL,
       modified_at DATETIME NULL ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
@@ -148,6 +149,7 @@ class NC_Asistencia_DB {
       KEY alumno_id (alumno_id)
     ) $charset;";
     dbDelta($sql);
+    self::ensure_asistencia_items_hora_registro_column();
 
     // 5) Modificaciones manuales a la lista (editar asistencia)
     $sql = "CREATE TABLE $t_mod (
@@ -174,15 +176,18 @@ class NC_Asistencia_DB {
       aula_id BIGINT UNSIGNED NOT NULL,
       docente_encargado_id BIGINT UNSIGNED NOT NULL,
       creado_por BIGINT UNSIGNED NOT NULL,
+      fecha DATE NULL,
       activo TINYINT(1) NOT NULL DEFAULT 1,
       created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       KEY materia_id (materia_id),
       KEY aula_id (aula_id),
       KEY docente_encargado_id (docente_encargado_id),
+      KEY fecha (fecha),
       KEY activo (activo)
     ) $charset;";
     dbDelta($sql);
+    self::ensure_simulacros_fecha_column();
 
     $t_sim_al = $wpdb->prefix . 'conducta_simulacro_alumnos';
     $sql = "CREATE TABLE $t_sim_al (
@@ -240,5 +245,31 @@ class NC_Asistencia_DB {
     ));
     if ($exists) return;
     $wpdb->query("ALTER TABLE `$t` ADD COLUMN simulacro_id BIGINT UNSIGNED NULL AFTER subgrupo, ADD KEY simulacro_id (simulacro_id)");
+  }
+
+  /** Fecha del examen/simulacro (día de la lista). */
+  private static function ensure_simulacros_fecha_column() {
+    global $wpdb;
+    $t = $wpdb->prefix . 'conducta_simulacros';
+    if ($wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t) . "'") !== $t) return;
+    $exists = $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'fecha'",
+      $t
+    ));
+    if ($exists) return;
+    $wpdb->query("ALTER TABLE `$t` ADD COLUMN fecha DATE NULL AFTER creado_por, ADD KEY fecha (fecha)");
+  }
+
+  /** Hora local (Paraguay) en que se marcó presente al alumno. */
+  private static function ensure_asistencia_items_hora_registro_column() {
+    global $wpdb;
+    $t = $wpdb->prefix . 'conducta_asistencia_items';
+    if ($wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t) . "'") !== $t) return;
+    $exists = $wpdb->get_var($wpdb->prepare(
+      "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'hora_registro'",
+      $t
+    ));
+    if ($exists) return;
+    $wpdb->query("ALTER TABLE `$t` ADD COLUMN hora_registro TIME NULL AFTER asistio");
   }
 }

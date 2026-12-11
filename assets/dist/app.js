@@ -5652,7 +5652,8 @@
           <li>El archivo Excel debe tener las siguientes columnas: <strong>Nombres</strong>, <strong>Apellidos</strong>, <strong>CI</strong></li>
           <li>Columnas opcionales: <strong>Facultad</strong>, <strong>Carrera</strong>, <strong>Curso</strong>, <strong>Aula</strong></li>
           <li>Si las facultades, carreras, cursos o aulas no existen, se crearán automáticamente</li>
-          <li>Los alumnos con CI duplicado se omitirán (a menos que actives "Actualizar existentes")</li>
+          <li>Los alumnos con CI duplicado se omitirán (a menos que actives "Actualizar e inscribir existentes")</li>
+          <li>Si activás esa opción, los alumnos existentes se suman al curso/aula del Excel <strong>sin perder</strong> los cursos o aulas que ya tenían</li>
         </ul>
       </div>
       <div class="nc-row">
@@ -5682,7 +5683,7 @@
         <div class="nc-field">
           <label>
             <input id="imp_update_existing" type="checkbox" style="width:auto;min-width:auto" />
-            Actualizar alumnos existentes (si el CI ya existe)
+            Actualizar e inscribir existentes al curso/aula (sin quitar los actuales)
           </label>
         </div>
       </div>
@@ -5746,7 +5747,7 @@
         html += '<h4 style="margin:0 0 10px;color:#1a73e8;">Resultados de la importación</h4>';
         html += `<p style="margin:5px 0;"><strong>Total de filas procesadas:</strong> ${results.total_rows || 0}</p>`;
         html += `<p style="margin:5px 0;color:#0f5132;"><strong>✓ Importados:</strong> ${results.imported || 0}</p>`;
-        html += `<p style="margin:5px 0;color:#084298;"><strong>↻ Actualizados:</strong> ${results.updated || 0}</p>`;
+        html += `<p style="margin:5px 0;color:#084298;"><strong>↻ Actualizados / inscritos a curso:</strong> ${results.updated || 0}</p>`;
         html += `<p style="margin:5px 0;color:#856404;"><strong>⊘ Omitidos:</strong> ${results.skipped || 0}</p>`;
         
         if (results.errors && results.errors.length > 0) {

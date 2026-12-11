@@ -3661,7 +3661,8 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
      * - curso_id: (opcional) ID del curso por defecto
      * - aula_id: (opcional) ID del aula por defecto
      * - skip_duplicates: (opcional, default true) Omitir CIs duplicados
-     * - update_existing: (opcional, default false) Actualizar alumnos existentes
+     * - update_existing: (opcional, default false) Actualizar e inscribir existentes
+     *   al curso/aula del Excel sin quitar las membresías previas (multi-curso).
      * 
      * @param WP_REST_Request $req
      * @return WP_REST_Response|WP_Error
@@ -3771,10 +3772,14 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
       ];
     
       $t_al = $wpdb->prefix . 'conducta_alumnos';
+      $t_al_c = $wpdb->prefix . 'conducta_alumno_cursos';
+      $t_al_a = $wpdb->prefix . 'conducta_alumno_aulas';
       $t_fac = $wpdb->prefix . 'conducta_facultades';
       $t_car = $wpdb->prefix . 'conducta_carreras';
       $t_cur = $wpdb->prefix . 'conducta_cursos';
       $t_aul = NC_DB::table_grupos();
+      $has_rel_c = ($wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t_al_c) . "'") === $t_al_c);
+      $has_rel_a = ($wpdb->get_var("SHOW TABLES LIKE '" . $wpdb->esc_like($t_al_a) . "'") === $t_al_a);
     
       // Cache para facultades, carreras, cursos y aulas
       $facultad_cache = [];
@@ -3958,26 +3963,71 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
           ];
           
           $formats = ['%s', '%s', '%s', '%d', '%d', '%d', '%d', '%d'];
+          if (self::table_has_column($t_al, 'grupo_id')) {
+            $alumno_data['grupo_id'] = $aula_id;
+            $formats[] = '%d';
+          }
     
-          // Insertar o actualizar
+          // Insertar o actualizar (multi-curso: se AGREGA curso/aula sin quitar los existentes)
           if ($existing && $update_existing) {
+            $alumno_id = (int) $existing->id;
             $wpdb->update(
               $t_al,
               $alumno_data,
-              ['id' => $existing->id],
+              ['id' => $alumno_id],
               $formats,
               ['%d']
             );
-            if (class_exists('NC_Rest_Asistencia')) {
-              // Actualizar existente: append (no pisar materias de otros cursos/grupos).
-              NC_Rest_Asistencia::sync_alumno_materias((int) $existing->id, $curso_id, $aula_id, false);
+
+            if ($has_rel_c && $curso_id) {
+              $wpdb->query($wpdb->prepare(
+                "INSERT INTO $t_al_c (alumno_id, curso_id, activo) VALUES (%d,%d,1)
+                 ON DUPLICATE KEY UPDATE activo=1",
+                $alumno_id,
+                $curso_id
+              ));
+            }
+            if ($has_rel_a && $aula_id) {
+              $wpdb->query($wpdb->prepare(
+                "INSERT INTO $t_al_a (alumno_id, aula_id, activo) VALUES (%d,%d,1)
+                 ON DUPLICATE KEY UPDATE activo=1",
+                $alumno_id,
+                $aula_id
+              ));
+            }
+
+            if (class_exists('NC_Rest_Asistencia') && ($curso_id || $aula_id)) {
+              // Append: no pisar materias de otros cursos/grupos.
+              NC_Rest_Asistencia::auto_inscribir_alumno_curso_materias($alumno_id, $curso_id, $aula_id, false);
+            }
+            if ($aula_id && class_exists('NC_Rest_Examenes')) {
+              NC_Rest_Examenes::auto_registrar_alumno_examenes_nu($alumno_id, $aula_id);
             }
             $results['updated']++;
           } else if (!$existing) {
             $wpdb->insert($t_al, $alumno_data, $formats);
             $new_alumno_id = (int) $wpdb->insert_id;
-            if ($new_alumno_id > 0 && class_exists('NC_Rest_Asistencia')) {
-              NC_Rest_Asistencia::sync_alumno_materias($new_alumno_id, $curso_id, $aula_id, false);
+            if ($new_alumno_id > 0) {
+              if ($has_rel_c && $curso_id) {
+                $wpdb->query($wpdb->prepare(
+                  "INSERT IGNORE INTO $t_al_c (alumno_id, curso_id) VALUES (%d,%d)",
+                  $new_alumno_id,
+                  $curso_id
+                ));
+              }
+              if ($has_rel_a && $aula_id) {
+                $wpdb->query($wpdb->prepare(
+                  "INSERT IGNORE INTO $t_al_a (alumno_id, aula_id) VALUES (%d,%d)",
+                  $new_alumno_id,
+                  $aula_id
+                ));
+              }
+              if (class_exists('NC_Rest_Asistencia') && ($curso_id || $aula_id)) {
+                NC_Rest_Asistencia::auto_inscribir_alumno_curso_materias($new_alumno_id, $curso_id, $aula_id, false);
+              }
+              if ($aula_id && class_exists('NC_Rest_Examenes')) {
+                NC_Rest_Examenes::auto_registrar_alumno_examenes_nu($new_alumno_id, $aula_id);
+              }
             }
             $results['imported']++;
           }
