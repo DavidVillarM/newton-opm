@@ -1561,6 +1561,7 @@
         { label: 'Ver puntajes', examenesSub: 'ver' },
       ],
     },
+    { id: 'resultados-main', label: 'Resultados', icon: 'puntajes' },
     {
       id: 'reportes-main', label: 'Reportes', icon: 'reportes',
       children: [
@@ -1734,6 +1735,7 @@
     const tabsToHide = [];
     if (!userPermissions.canViewReports()) tabsToHide.push('reportes-main');
     if (!userPermissions.isAdmin()) tabsToHide.push('puntajes-main');
+    if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) tabsToHide.push('resultados-main');
     if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
       tabsToHide.push('admin-main');
     }
@@ -2003,6 +2005,15 @@
       }
       const usedExam = (window.NC_AppState && window.NC_AppState.load().examenesSub) || sub || 'crear';
       setActiveTab('puntajes-main', { examenesSub: usedExam });
+    }
+
+    if (id === 'resultados-main') {
+      if (window.NC_Resultados && typeof window.NC_Resultados.render === 'function') {
+        await window.NC_Resultados.render(view);
+      } else {
+        view.innerHTML = '<div class="nc-card"><p>Módulo de resultados no disponible. Compruebe que resultados.js esté cargado.</p></div>';
+      }
+      setActiveTab('resultados-main', {});
     }
 
     if (id === 'reportes-main' || route.mainTab === 'reportes-main') {
@@ -7000,6 +7011,7 @@
   const hiddenTabs = [];
   if (!userPermissions.canViewReports()) hiddenTabs.push('reportes-main');
   if (!userPermissions.isAdmin()) hiddenTabs.push('puntajes-main');
+  if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) hiddenTabs.push('resultados-main');
   if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
     hiddenTabs.push('admin-main');
   }
