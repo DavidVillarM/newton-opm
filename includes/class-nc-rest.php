@@ -508,6 +508,7 @@ class NC_Rest {
 
     NC_Rest_Asistencia::register_routes($ns);
     NC_Rest_Examenes::register_routes($ns);
+    NC_Rest_Publicar::register_routes($ns);
   }
 
   // ---------------- Helpers ----------------
