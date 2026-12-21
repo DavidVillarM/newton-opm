@@ -1949,7 +1949,7 @@ class NC_Pdp {
 
   /**
    * Pedido de cambio de clave, pregunta por pregunta, sobre un examen del alumno.
-   * Cada pedido: ['n' => número de pregunta en el examen del alumno, 'tipo' => 'otra'|'ninguna'|'varias', 'opciones' => ['B', ...]].
+   * Cada pedido: ['n' => número de pregunta en el examen del alumno, 'tipo' => 'otra'|'ninguna'|'varias', 'opciones' => ['B', ...], 'motivo' => texto opcional].
    *  - otra: la respuesta correcta es otra opción (exactamente una, distinta de la clave).
    *  - ninguna: ninguna opción es correcta; pide anular la pregunta.
    *  - varias: hay más de una opción correcta (dos o más); pide anular la pregunta.
@@ -1996,6 +1996,8 @@ class NC_Pdp {
       } else {
         return ['ok' => false, 'mensaje' => "Pregunta $n: elegí qué cambio pedís."];
       }
+      $motivo = trim(preg_replace('/\s+/u', ' ', sanitize_textarea_field((string) ($p['motivo'] ?? ''))));
+      if ($motivo !== '') $lineas[count($lineas) - 1] .= '. Motivo: ' . mb_substr($motivo, 0, 500);
     }
 
     global $wpdb;

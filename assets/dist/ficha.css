@@ -673,6 +673,8 @@
 .nf-pedido-h span { color: var(--nf-muted); font-size: 13px; }
 .nf-pedido-x { margin-left: auto; border: 0; background: none; font-size: 20px; line-height: 1; color: var(--nf-muted); cursor: pointer; }
 .nf-pedido-l { font-size: 13px; font-weight: 700; }
+.nf-opcional { color: var(--nf-muted); font-weight: 400; }
+.nf-pedido textarea { width: 100%; border: 1px solid var(--nf-line); border-radius: 12px; padding: 8px 10px; font: inherit; background: #fff; }
 .nf-ops { display: flex; gap: 8px; flex-wrap: wrap; }
 .nf-op { display: inline-flex; align-items: center; gap: 4px; padding: 6px 12px; border: 1px solid var(--nf-line); border-radius: 999px; background: #fff; font-weight: 700; cursor: pointer; }
 .nf-op.off { opacity: .45; cursor: not-allowed; }

@@ -585,13 +585,16 @@
             + '<div class="nf-pedido-h"><strong>Pregunta ' + n + '</strong><span>' + esc(q.materia) + ' · marcaste ' + (q.marcada === '-' ? 'nada' : esc(q.marcada)) + ' · correcta ' + esc(q.clave) + '</span>'
             + '<button type="button" class="nf-pedido-x" data-quitar="' + n + '" aria-label="Quitar pregunta ' + n + '">×</button></div>'
             + '<select data-tipo="' + n + '" aria-label="Qué cambio pedís en la pregunta ' + n + '"><option value="">Elegí qué cambio pedís…</option>' + tipos + '</select>'
-            + ops + '</div>';
+            + ops
+            + '<label class="nf-pedido-l" for="nf-motivo-' + n + '">Motivo: <span class="nf-opcional">(opcional)</span></label>'
+            + '<textarea id="nf-motivo-' + n + '" data-motivo="' + n + '" rows="2" maxlength="500">' + esc(p.motivo) + '</textarea>'
+            + '</div>';
         }).join('');
       }
       function alternar(n) {
         const i = elegidas.indexOf(n);
         if (i >= 0) { elegidas.splice(i, 1); delete pedidos[n]; }
-        else { elegidas.push(n); elegidas.sort(function (a, b) { return a - b; }); pedidos[n] = { tipo: '', opciones: [] }; }
+        else { elegidas.push(n); elegidas.sort(function (a, b) { return a - b; }); pedidos[n] = { tipo: '', opciones: [], motivo: '' }; }
         const b = form.querySelector('.nf-sel-q[data-n="' + n + '"]');
         if (b) b.setAttribute('aria-pressed', i >= 0 ? 'false' : 'true');
         err.textContent = '';
@@ -608,7 +611,7 @@
         err.textContent = '';
         if (t.dataset.tipo) {
           const n = Number(t.dataset.tipo);
-          pedidos[n] = { tipo: t.value, opciones: [] };
+          pedidos[n] = { tipo: t.value, opciones: [], motivo: pedidos[n].motivo };
           pintar();
           const sel = host.querySelector('[data-tipo="' + n + '"]');
           if (sel) sel.focus();
@@ -618,6 +621,10 @@
           const n = Number(t.name.slice(3));
           pedidos[n].opciones = Array.prototype.map.call(form.querySelectorAll('input[name="op-' + n + '"]:checked'), function (c) { return c.value; });
         }
+      });
+      form.addEventListener('input', function (ev) {
+        const t = ev.target;
+        if (t.dataset && t.dataset.motivo) pedidos[Number(t.dataset.motivo)].motivo = t.value;
       });
       function problema() {
         for (let i = 0; i < elegidas.length; i++) {
@@ -639,7 +646,7 @@
           body: JSON.stringify({
             examen_id: g.examen_id,
             preguntas: elegidas.map(function (n) {
-              return { n: n, tipo: pedidos[n].tipo, opciones: pedidos[n].tipo === 'ninguna' ? [] : pedidos[n].opciones };
+              return { n: n, tipo: pedidos[n].tipo, opciones: pedidos[n].tipo === 'ninguna' ? [] : pedidos[n].opciones, motivo: pedidos[n].motivo.trim() };
             }),
           }),
         }).then(function (res) {
