@@ -120,9 +120,16 @@ class NC_Rest_Pdp {
       'permission_callback' => [__CLASS__, 'must_admin'],
     ]);
     register_rest_route($ns, '/pdp/cuentas', [
-      'methods' => WP_REST_Server::CREATABLE,
-      'callback' => [__CLASS__, 'vincular_admin'],
-      'permission_callback' => [__CLASS__, 'must_admin'],
+      [
+        'methods' => WP_REST_Server::READABLE,
+        'callback' => [__CLASS__, 'cuentas'],
+        'permission_callback' => [__CLASS__, 'must_admin'],
+      ],
+      [
+        'methods' => WP_REST_Server::CREATABLE,
+        'callback' => [__CLASS__, 'vincular_admin'],
+        'permission_callback' => [__CLASS__, 'must_admin'],
+      ],
     ]);
     register_rest_route($ns, '/pdp/cuentas/(?P<alumno_id>\d+)', [
       'methods' => WP_REST_Server::DELETABLE,
@@ -350,9 +357,14 @@ class NC_Rest_Pdp {
     return self::ok($res);
   }
 
+  public static function cuentas() {
+    return self::ok(NC_Pdp::listar_cuentas());
+  }
+
   public static function desvincular(WP_REST_Request $req) {
-    NC_Pdp::desvincular((int) $req['alumno_id']);
-    return self::ok(['ok' => true, 'mensaje' => 'Vínculo quitado.']);
+    $res = NC_Pdp::desvincular((int) $req['alumno_id']);
+    if (empty($res['ok'])) return self::fail($res);
+    return self::ok($res);
   }
 
   public static function usuarios(WP_REST_Request $req) {

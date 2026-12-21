@@ -4,9 +4,10 @@ if (!defined('ABSPATH')) exit;
 /**
  * Reglas del reglamento de planes de pago 2027 y la ficha del estudiante.
  *
- * El cambio de plan no se aplica solo: un corte emite un informe y administración
- * lo confirma. El estudiante queda de acuerdo con el informe; puede pedir un
- * cambio si ve un error. Hasta esa confirmación el plan vigente no se mueve.
+ * Todos los estudiantes están en Plan Estándar. Las becas PDP +, PDP-A y PDP-B
+ * se asignan aparte. Después de cada corte vienen tres días: R reporte, V
+ * revisión y E envío. El día de envío se cierra la revisión del estudiante y
+ * el informe se confirma. Hasta esa confirmación el plan vigente no se mueve.
  *
  * Mínimos (art. 14), sobre el plan que la persona tiene en el corte:
  *   PDP +   asistencia 70, exámenes rendidos 70, promedio 70, simulacro y globales 70
@@ -30,7 +31,7 @@ class NC_Pdp {
       case 'pdp_a': return 'PDP-A';
       case 'pdp_b': return 'PDP-B';
       case 'estandar': return 'Plan Estándar';
-      default: return 'Sin plan';
+      default: return 'Plan Estándar';
     }
   }
 
@@ -115,8 +116,94 @@ class NC_Pdp {
     return function_exists('current_time') ? current_time('Y-m-d') : date('Y-m-d');
   }
 
+  /**
+   * Tres días después del corte: R reporte, V revisión, E envío.
+   * El corte de prueba deja la revisión abierta hasta el 30 de diciembre.
+   * @return array{reporte:string,revision:string,envio:string}
+   */
+  public static function fechas_revision(array $corte): array {
+    if (self::es_corte_prueba($corte)) {
+      return ['reporte' => '2026-12-01', 'revision' => '2026-12-30', 'envio' => '2026-12-31'];
+    }
+    $dt = DateTime::createFromFormat('Y-m-d', (string) ($corte['hasta'] ?? ''));
+    if (!$dt) return ['reporte' => '', 'revision' => '', 'envio' => ''];
+    $r = clone $dt;
+    $v = clone $dt;
+    $e = clone $dt;
+    $r->modify('+1 day');
+    $v->modify('+2 day');
+    $e->modify('+3 day');
+    return [
+      'reporte' => $r->format('Y-m-d'),
+      'revision' => $v->format('Y-m-d'),
+      'envio' => $e->format('Y-m-d'),
+    ];
+  }
+
+  public static function revision_abierta(array $corte, ?string $hoy = null): bool {
+    $hoy = $hoy ?: self::hoy();
+    $f = self::fechas_revision($corte);
+    return $f['reporte'] !== '' && $hoy >= $f['reporte'] && $hoy < $f['envio'];
+  }
+
+  public static function fase_corte(array $corte, ?string $hoy = null): string {
+    $hoy = $hoy ?: self::hoy();
+    $f = self::fechas_revision($corte);
+    if ($f['reporte'] === '' || $hoy < $f['reporte']) return 'ciclo';
+    if ($hoy < $f['envio']) return 'revision';
+    return 'envio';
+  }
+
+  /** Sin beca asignada, el estudiante está en Plan Estándar. */
+  public static function plan_efectivo(?array $asig): array {
+    if ($asig && self::es_plan((string) ($asig['plan'] ?? ''))) return $asig;
+    return [
+      'plan' => 'estandar',
+      'plan_recuperable' => null,
+      'vigente_desde' => (string) ($asig['vigente_desde'] ?? ''),
+      'alumno_nuevo' => !empty($asig['alumno_nuevo']),
+    ];
+  }
+
   private static function ahora(): string {
     return function_exists('current_time') ? current_time('mysql') : date('Y-m-d H:i:s');
+  }
+
+  /** @return int[] */
+  private static function ids_alumnos_activos(): array {
+    global $wpdb;
+    $al = $wpdb->prefix . 'conducta_alumnos';
+    return self::ints($wpdb->get_col("SELECT id FROM $al WHERE activo=1 ORDER BY id ASC") ?: []);
+  }
+
+  /**
+   * En el día de reporte emite el informe. En el día de envío cierra la revisión
+   * y confirma los informes que no tienen un pedido de cambio.
+   */
+  public static function sincronizar_calendario(): void {
+    static $hecho = false;
+    if ($hecho) return;
+    $hecho = true;
+    $hoy = self::hoy();
+    $cortes = self::cortes(2027);
+    $prueba = self::corte_prueba_abierto($hoy);
+    if ($prueba) $cortes[] = $prueba;
+    foreach ($cortes as $c) {
+      if (!(int) ($c['evalua'] ?? 0) && !self::es_corte_prueba($c)) continue;
+      $f = self::fechas_revision($c);
+      if ($f['reporte'] === '' || $hoy < $f['reporte']) continue;
+      $existentes = self::reportes_del_corte((int) $c['id']);
+      if (!$existentes) self::emitir_corte((int) $c['id'], 0);
+      if ($hoy >= $f['envio']) self::cerrar_envio((int) $c['id']);
+    }
+  }
+
+  private static function cerrar_envio(int $corte_id): void {
+    foreach (self::reportes_del_corte($corte_id) as $rep) {
+      if (($rep['estado'] ?? '') === 'confirmado') continue;
+      if (trim((string) ($rep['estudiante_obs'] ?? '')) !== '') continue;
+      self::confirmar((int) $rep['id'], 0, true, 'Cierre automático del día de envío.');
+    }
   }
 
   public static function cuota_siguiente(string $ymd): string {
@@ -249,7 +336,7 @@ class NC_Pdp {
     $existentes = self::reportes_del_corte((int) $corte['id']);
     $prev = $existentes[$alumno_id] ?? null;
     if ($prev && ($prev['estado'] ?? '') !== 'emitido') return;
-    $asig = $plan ?: $proximo ?: ['plan' => '', 'plan_recuperable' => null];
+    $asig = self::plan_efectivo($plan ?: $proximo);
     $asig['alumno_nuevo'] = $nuevo;
     $hasta = self::hoy() < $corte['hasta'] ? self::hoy() : $corte['hasta'];
     $mets = self::metricas_por_alumnos([$alumno_id], $corte, $hasta, true);
@@ -282,6 +369,7 @@ class NC_Pdp {
   }
 
   public static function cortes_resumen(): array {
+    self::sincronizar_calendario();
     global $wpdb;
     $cortes = self::cortes(2027);
     $t = NC_Pdp_DB::t('reportes');
@@ -290,8 +378,12 @@ class NC_Pdp {
     foreach ($counts ?: [] as $r) {
       $map[(int) $r['corte_id']][(string) $r['estado']] = (int) $r['c'];
     }
-    $conPlan = count(self::planes_en_fecha(self::hoy()));
     $hoy = self::hoy();
+    $asignados = self::planes_en_fecha($hoy);
+    $conBeca = 0;
+    foreach ($asignados as $p) {
+      if (in_array((string) ($p['plan'] ?? ''), ['pdp_plus', 'pdp_a', 'pdp_b'], true)) $conBeca++;
+    }
     $abierto = self::corte_abierto($hoy);
     $prueba = self::corte_prueba_abierto($hoy);
     if ($prueba) array_unshift($cortes, $prueba);
@@ -299,6 +391,7 @@ class NC_Pdp {
     foreach ($cortes as $c) {
       $id = (int) $c['id'];
       $est = $map[$id] ?? [];
+      $fechas = self::fechas_revision($c);
       $out[] = [
         'id' => $id,
         'anio' => (int) $c['anio'],
@@ -310,6 +403,10 @@ class NC_Pdp {
         'permite_ascenso' => (int) $c['permite_ascenso'],
         'notas' => $c['notas'],
         'actual' => ($abierto && (int) $abierto['id'] === $id) || ($prueba && (int) $prueba['id'] === $id),
+        'reporte' => $fechas['reporte'],
+        'revision' => $fechas['revision'],
+        'envio' => $fechas['envio'],
+        'fase' => self::fase_corte($c, $hoy),
         'informes' => [
           'emitido' => $est['emitido'] ?? 0,
           'verificado' => $est['verificado'] ?? 0,
@@ -317,7 +414,7 @@ class NC_Pdp {
         ],
       ];
     }
-    return ['cortes' => $out, 'con_plan' => $conPlan, 'hoy' => $hoy];
+    return ['cortes' => $out, 'con_plan' => $conBeca, 'hoy' => $hoy];
   }
 
   /** @return array<int,array> alumno_id => asignación vigente */
@@ -474,8 +571,8 @@ class NC_Pdp {
         'nombres' => $r['nombres'],
         'apellidos' => $r['apellidos'],
         'ci' => $r['ci'],
-        'plan' => $plan,
-        'plan_etiqueta' => $plan ? self::etiqueta($plan) : 'Sin beca',
+        'plan' => $plan ?: 'estandar',
+        'plan_etiqueta' => self::etiqueta($plan ?: 'estandar'),
         'alumno_nuevo' => !empty($perfiles[$id]['alumno_nuevo']),
       ];
     }
@@ -568,8 +665,8 @@ class NC_Pdp {
         'grupos' => $ctx['grupos'],
         'curso' => $ctx['cursos'][0] ?? '',
         'foto_url' => self::foto_admin($r['foto_url'] ?? ''),
-        'plan' => $plan,
-        'plan_etiqueta' => $plan ? self::etiqueta($plan) : 'Sin plan',
+        'plan' => $plan ?: 'estandar',
+        'plan_etiqueta' => self::etiqueta($plan ?: 'estandar'),
         'email' => $cuentas[$id]['email'] ?? '',
         'user_id' => isset($cuentas[$id]) ? (int) $cuentas[$id]['user_id'] : 0,
       ];
@@ -833,9 +930,42 @@ class NC_Pdp {
     return ['ok' => true, 'mensaje' => 'Cuenta vinculada.'];
   }
 
-  public static function desvincular(int $alumno_id): void {
+  /** @return array{ok:bool,mensaje:string} */
+  public static function desvincular(int $alumno_id): array {
+    if ($alumno_id <= 0) return ['ok' => false, 'mensaje' => 'Falta el estudiante.'];
     global $wpdb;
-    $wpdb->delete(NC_Pdp_DB::t('cuentas'), ['alumno_id' => $alumno_id], ['%d']);
+    $deleted = $wpdb->delete(NC_Pdp_DB::t('cuentas'), ['alumno_id' => $alumno_id], ['%d']);
+    if ($deleted === false) return ['ok' => false, 'mensaje' => 'No se pudo quitar el vínculo.'];
+    if (!$deleted) return ['ok' => false, 'mensaje' => 'Ese estudiante no tiene una cuenta de Google vinculada.'];
+    return ['ok' => true, 'mensaje' => 'Vínculo quitado. El estudiante puede volver a pedir la unión con su cédula.'];
+  }
+
+  public static function listar_cuentas(): array {
+    global $wpdb;
+    $t = NC_Pdp_DB::t('cuentas');
+    $al = $wpdb->prefix . 'conducta_alumnos';
+    $rows = $wpdb->get_results(
+      "SELECT c.alumno_id, c.user_id, c.email, c.created_at, a.nombres, a.apellidos, a.ci
+       FROM $t c
+       LEFT JOIN $al a ON a.id=c.alumno_id
+       WHERE c.estado='activo'
+       ORDER BY a.apellidos, a.nombres, c.email
+       LIMIT 400",
+      ARRAY_A
+    );
+    $out = [];
+    foreach ($rows ?: [] as $r) {
+      $out[] = [
+        'alumno_id' => (int) $r['alumno_id'],
+        'user_id' => (int) $r['user_id'],
+        'email' => (string) $r['email'],
+        'nombres' => (string) ($r['nombres'] ?? ''),
+        'apellidos' => (string) ($r['apellidos'] ?? ''),
+        'ci' => (string) ($r['ci'] ?? ''),
+        'created_at' => (string) ($r['created_at'] ?? ''),
+      ];
+    }
+    return $out;
   }
 
   public static function buscar_usuarios(string $q): array {
@@ -849,11 +979,14 @@ class NC_Pdp {
     $out = [];
     foreach ($users as $u) {
       $aid = self::alumno_id_de_usuario((int) $u->ID);
+      $cab = $aid ? self::cabecera($aid) : null;
       $out[] = [
         'id' => (int) $u->ID,
         'email' => $u->user_email,
         'nombre' => $u->display_name,
         'alumno_id' => $aid,
+        'alumno' => $cab ? trim(((string) $cab['apellidos']) . ', ' . ((string) $cab['nombres'])) : '',
+        'ci' => $cab ? (string) $cab['ci'] : '',
       ];
     }
     return $out;
@@ -1361,6 +1494,7 @@ class NC_Pdp {
    */
   public static function evaluar_alumno(int $alumno_id, array $corte, array $asignacion, array $metricas, array $reportes_por_numero): array {
     $plan = (string) ($asignacion['plan'] ?? '');
+    if ($plan === '' || !self::es_plan($plan)) $plan = 'estandar';
     $ev = self::evaluar_metricas($metricas, $plan);
     $numero = (int) $corte['numero'];
     $nuevo = !empty($asignacion['alumno_nuevo']);
@@ -1369,11 +1503,7 @@ class NC_Pdp {
     $rec_nuevo = null;
     $cambia = false;
 
-    if ($plan === '' || !self::es_plan($plan)) {
-      $efecto = 'sin_plan';
-      $propuesto = '';
-      $cumple = true;
-    } elseif (!empty($metricas['dos_semanas']) && $plan !== 'estandar') {
+    if (!empty($metricas['dos_semanas']) && $plan !== 'estandar') {
       $efecto = 'baja_ausencia';
       $propuesto = 'estandar';
       $rec_nuevo = null;
@@ -1608,11 +1738,13 @@ class NC_Pdp {
     $fecha_plan = $prueba ? self::hoy() : $corte['hasta'];
     $hoy = self::hoy();
     $hasta = $hoy < $corte['hasta'] ? $hoy : $corte['hasta'];
-    $planes = $prueba ? self::planes_para_prueba() : self::planes_en_fecha($fecha_plan);
-    if (!$planes) return ['ok' => false, 'mensaje' => 'No hay estudiantes con un plan asignado.', 'creados' => 0, 'actualizados' => 0, 'omitidos' => 0];
-    $ids = array_map('intval', array_keys($planes));
+    $asignados = $prueba ? self::planes_para_prueba() : self::planes_en_fecha($fecha_plan);
+    $ids = self::ids_alumnos_activos();
+    if (!$ids) return ['ok' => false, 'mensaje' => 'No hay estudiantes activos.', 'creados' => 0, 'actualizados' => 0, 'omitidos' => 0];
+    $planes = [];
     $perfiles = self::perfiles($ids);
-    foreach ($planes as $aid => $p) {
+    foreach ($ids as $aid) {
+      $planes[$aid] = self::plan_efectivo($asignados[$aid] ?? null);
       $planes[$aid]['alumno_nuevo'] = !empty($perfiles[(int) $aid]['alumno_nuevo']);
     }
     $metricas = self::metricas_por_alumnos($ids, $corte, $hasta, $prueba);
@@ -1638,7 +1770,7 @@ class NC_Pdp {
     }
     return [
       'ok' => true,
-      'mensaje' => 'Informe emitido. El estudiante queda de acuerdo y puede pedir un cambio. Administración lo confirma.',
+      'mensaje' => 'Informe emitido. El estudiante puede pedir un cambio hasta el día anterior al envío. El día de envío se confirma el corte.',
       'creados' => $creados,
       'actualizados' => $actualizados,
       'omitidos' => $omitidos,
@@ -1721,6 +1853,7 @@ class NC_Pdp {
   }
 
   public static function reportes_corte(int $corte_id): array {
+    self::sincronizar_calendario();
     global $wpdb;
     $t = NC_Pdp_DB::t('reportes');
     $al = $wpdb->prefix . 'conducta_alumnos';
@@ -1784,6 +1917,10 @@ class NC_Pdp {
     $rep = self::reporte_por_id($reporte_id);
     if (!$rep || (int) $rep['alumno_id'] !== $alumno_id) return ['ok' => false, 'mensaje' => 'No encontramos ese informe.'];
     if ($rep['estado'] === 'confirmado') return ['ok' => false, 'mensaje' => 'Este informe ya fue confirmado.'];
+    $corte = self::corte_por_id((int) $rep['corte_id']);
+    if (!$corte || !self::revision_abierta($corte)) {
+      return ['ok' => false, 'mensaje' => 'El periodo de revisión ya cerró. El día de envío se cierra el pedido de cambios.'];
+    }
     $obs = trim($obs);
     if ($obs === '') return ['ok' => false, 'mensaje' => 'Escribí qué cambio pedís.'];
     global $wpdb;
@@ -1991,7 +2128,7 @@ class NC_Pdp {
     $conteo = ['todos' => 0, 'segura' => 0, 'llamado' => 0, 'descenso' => 0, 'neutra' => 0];
 
     foreach ($ids as $aid) {
-      $asig = $planes[$aid] ?? ['plan' => '', 'plan_recuperable' => null];
+      $asig = self::plan_efectivo($planes[$aid] ?? null);
       $asig['alumno_nuevo'] = !empty($perfiles[$aid]['alumno_nuevo']);
       $m = $metricas[$aid] ?? self::metricas_vacias();
       if ($solo_sim || $prueba) $m = self::metricas_de_prueba($m);
@@ -2026,8 +2163,8 @@ class NC_Pdp {
         'apellidos' => $nom['apellidos'],
         'ci' => $nom['ci'],
         'curso' => $nom['curso'],
-        'plan' => $plan,
-        'plan_etiqueta' => $plan ? self::etiqueta($plan) : 'Sin plan',
+        'plan' => $plan ?: 'estandar',
+        'plan_etiqueta' => self::etiqueta($plan ?: 'estandar'),
         'asistencia_clases' => self::num($m['asistencia_clases'] ?? null),
         'clases_presentes' => (int) ($m['clases_presentes'] ?? 0),
         'clases_total' => (int) ($m['clases_total'] ?? 0),
@@ -2226,6 +2363,9 @@ class NC_Pdp {
       'desde' => $c['desde'],
       'hasta' => $c['hasta'],
       'notas' => $c['notas'],
+      'reporte' => self::fechas_revision($c)['reporte'],
+      'revision' => self::fechas_revision($c)['revision'],
+      'envio' => self::fechas_revision($c)['envio'],
     ];
   }
 
@@ -2289,10 +2429,11 @@ class NC_Pdp {
   }
 
   public static function ficha_de(int $alumno_id, bool $propia): array {
+    self::sincronizar_calendario();
     $cab = self::cabecera($alumno_id);
     if (!$cab) return ['vinculado' => false, 'error' => 'Estudiante no encontrado.'];
     $hoy = self::hoy();
-    $plan = self::plan_en($alumno_id, $hoy);
+    $plan = self::plan_efectivo(self::plan_en($alumno_id, $hoy));
     $proximo = self::plan_proximo($alumno_id, $hoy);
     $nuevo = self::alumno_nuevo($alumno_id);
     $cuenta = self::cuentas_de([$alumno_id]);
@@ -2308,7 +2449,7 @@ class NC_Pdp {
     $proy = null;
     $resumen = ['clases' => null, 'examenes' => null, 'promedio' => null, 'origen' => ''];
     if ($corte) {
-      $asig = $plan ?: ['plan' => '', 'plan_recuperable' => null, 'alumno_nuevo' => $nuevo];
+      $asig = $plan;
       $asig['alumno_nuevo'] = $nuevo;
       $mets = self::metricas_por_alumnos([$alumno_id], $corte, $hoy);
       $viejos = self::reportes_confirmados([$alumno_id]);
@@ -2333,7 +2474,7 @@ class NC_Pdp {
     }
     if ($prueba) {
       self::asegurar_informe_prueba($alumno_id, $prueba, $plan, $proximo, $nuevo);
-      $asig = $plan ?: $proximo ?: ['plan' => '', 'plan_recuperable' => null, 'alumno_nuevo' => $nuevo];
+      $asig = self::plan_efectivo($plan ?: $proximo);
       $asig['alumno_nuevo'] = $nuevo;
       $hasta = $hoy < $prueba['hasta'] ? $hoy : $prueba['hasta'];
       $mets = self::metricas_por_alumnos([$alumno_id], $prueba, $hasta, true);
@@ -2362,8 +2503,16 @@ class NC_Pdp {
         break;
       }
     }
+    if ($pendiente) {
+      $corte_inf = self::corte_por_id((int) $pendiente['corte_id']);
+      $fechas_inf = $corte_inf ? self::fechas_revision($corte_inf) : ['reporte' => '', 'revision' => '', 'envio' => ''];
+      $pendiente['revision_abierta'] = $corte_inf ? self::revision_abierta($corte_inf, $hoy) : false;
+      $pendiente['reporte'] = $fechas_inf['reporte'];
+      $pendiente['revision'] = $fechas_inf['revision'];
+      $pendiente['envio'] = $fechas_inf['envio'];
+    }
 
-    $codigo = $plan['plan'] ?? '';
+    $codigo = $plan['plan'] ?? 'estandar';
     $academico = $vista
       ? self::detalle_academico($alumno_id, (int) $vista['anio'], $vista['desde'], $vista['hasta'], true, true)
       : self::detalle_academico($alumno_id, 2027);

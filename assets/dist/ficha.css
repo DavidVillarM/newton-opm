@@ -661,10 +661,13 @@
 .nf-row {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 12px;
   padding: 10px 0;
   border-bottom: 1px solid var(--nf-line);
 }
+.nf-row > div { min-width: 0; flex: 1; }
+.nf-row .nc-btn { flex-shrink: 0; }
 .nf-row:last-child { border-bottom: 0; }
 .nf-ausente { color: var(--nf-red); font-weight: 700; }
 .nf-presente { color: var(--nf-green); font-weight: 700; }
@@ -1132,4 +1135,6 @@ body.opm-app-page .np-ficha-modal .nc-modal-b {
   .np-alu-asig .np-check { width: 100%; }
   .np-table-wrap { margin-left: -4px; margin-right: -4px; }
   .np-table { min-width: 640px; }
+  .nf-row { flex-wrap: wrap; }
+  .nf-row .nc-btn { width: 100%; }
 }

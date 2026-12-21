@@ -78,7 +78,7 @@
     segura: 'Cumple',
     llamado: 'Llamado',
     descenso: 'Desciende',
-    neutra: 'Sin beca',
+    neutra: 'Plan Estándar',
   };
 
   function iniciales(apellidos, nombres) {
@@ -145,7 +145,7 @@
       + '<div class="np-chips" id="np-seg-zonas"></div>'
       + '</div>'
       + '<div class="np-seg-board" id="np-seg-board"></div>'
-      + '<p class="np-seg-leyenda"><i class="segura"></i> Cumple <i class="llamado"></i> Llamado <i class="descenso"></i> Desciende <i class="neutra"></i> Sin beca o Plan Estándar</p>'
+      + '<p class="np-seg-leyenda"><i class="segura"></i> Cumple <i class="llamado"></i> Llamado <i class="descenso"></i> Desciende <i class="neutra"></i> Plan Estándar</p>'
       + '</div>';
 
     const zonas = [
@@ -153,7 +153,7 @@
       ['segura', 'Cumplen', conteo.segura || 0],
       ['llamado', 'Llamado', conteo.llamado || 0],
       ['descenso', 'Descienden', conteo.descenso || 0],
-      ['neutra', 'Sin beca', conteo.neutra || 0],
+      ['neutra', 'Plan Estándar', conteo.neutra || 0],
     ];
     host.querySelector('#np-seg-zonas').innerHTML = zonas.map(function (z) {
       return '<button type="button" data-zona="' + z[0] + '" aria-pressed="' + (state.segZona === z[0] ? 'true' : 'false') + '">' + esc(z[1]) + ' <b>' + z[2] + '</b></button>';
@@ -188,7 +188,7 @@
             + '<td class="pos"><span class="np-riel"></span>' + esc(f.puesto) + '</td>'
             + '<td><div class="alu"><span class="np-ini">' + esc(iniciales(f.apellidos, f.nombres)) + '</span>'
             + '<span><b>' + esc(nom) + '</b><small>' + esc(f.ci ? 'CI ' + f.ci : '') + (f.curso ? (f.ci ? ' · ' : '') + f.curso : '') + '</small></span></div></td>'
-            + '<td><span class="nf-badge ' + esc(f.plan || 'sin_plan') + '">' + esc(f.plan_etiqueta || 'Sin plan') + '</span></td>'
+            + '<td><span class="nf-badge ' + esc(f.plan || 'estandar') + '">' + esc(f.plan_etiqueta || 'Plan Estándar') + '</span></td>'
             + '<td class="num ' + marcaPct(f.asistencia_clases, um && um.clases) + '">' + pct(f.asistencia_clases) + '</td>'
             + '<td class="num ' + marcaPct(f.asistencia_examenes, um && um.examenes) + '">' + pct(f.asistencia_examenes) + '</td>'
             + '<td class="num ' + marcaPct(f.promedio, um && um.promedio) + '"><b>' + pct(f.promedio) + '</b></td>'
@@ -334,12 +334,13 @@
     const cortes = (data.cortes || []).filter(function (c) { return c.evalua; });
     host.innerHTML = card(
       '<h3 style="margin:0 0 6px">Cortes</h3>'
-      + '<p style="margin:0 0 12px;color:#64748b">' + data.con_plan + ' estudiantes tienen un plan. Emitir arma el informe. El plan no se mueve hasta que se confirma. El corte de prueba usa los simulacros de 2026 y no cambia el plan.</p>'
+      + '<p style="margin:0 0 12px;color:#64748b">Todos están en Plan Estándar. ' + data.con_plan + (data.con_plan === 1 ? ' tiene' : ' tienen') + ' una beca asignada. Después del corte vienen tres días: reporte, revisión y envío. El día de envío se cierra la revisión y se confirma el corte. El corte de prueba usa los simulacros de 2026 y no cambia el plan.</p>'
       + '<div class="np-list" id="np-cortes"></div>'
     ) + '<div id="np-corte-detalle"></div>';
     host.querySelector('#np-cortes').innerHTML = cortes.map(function (c) {
       const inf = c.informes || {};
-      return '<button type="button" data-id="' + c.id + '" aria-current="' + (state.corteId === c.id ? 'true' : 'false') + '"><strong>' + esc(c.nombre) + '</strong><div style="color:#64748b">' + esc(c.desde) + ' → ' + esc(c.hasta) + ' · emitidos ' + (inf.emitido + inf.verificado) + ' · confirmados ' + inf.confirmado + '</div></button>';
+      const fase = c.fase === 'envio' ? 'Envío' : (c.fase === 'revision' ? 'Revisión' : 'Ciclo');
+      return '<button type="button" data-id="' + c.id + '" aria-current="' + (state.corteId === c.id ? 'true' : 'false') + '"><strong>' + esc(c.nombre) + '</strong><div style="color:#64748b">' + esc(c.desde) + ' → ' + esc(c.hasta) + ' · ' + esc(fase) + ' · emitidos ' + (inf.emitido + inf.verificado) + ' · confirmados ' + inf.confirmado + '</div></button>';
     }).join('');
     host.querySelector('#np-cortes').onclick = function (ev) {
       const btn = ev.target.closest('button');
@@ -353,33 +354,52 @@
   async function renderCorteDetalle(host, corteId) {
     host.innerHTML = card('<p>Cargando informes…</p>');
     const rows = await api('/pdp/cortes/' + corteId + '/reportes');
+    const cortes = await api('/pdp/cortes');
+    const corte = ((cortes && cortes.cortes) || []).filter(function (c) { return Number(c.id) === Number(corteId); })[0] || {};
+    const faseTxt = corte.fase === 'envio'
+      ? 'Día de envío: la revisión ya cerró y los informes sin pedido de cambio se confirman solos.'
+      : (corte.fase === 'revision'
+        ? 'Revisión abierta. El estudiante puede pedir un cambio hasta el ' + esc(corte.revision || '') + '. El envío es el ' + esc(corte.envio || '') + '.'
+        : 'El informe se emite el ' + esc(corte.reporte || '') + '. Después vienen revisión y envío.');
     host.innerHTML = card(
-      '<div class="np-toolbar"><button class="nc-btn" type="button" id="np-emitir">Emitir informe de este corte</button>'
-      + '<select id="np-filtro"><option value="">Todos los efectos</option><option value="baja">Bajan</option><option value="llamado">Llamados</option><option value="asciende">Suben o recuperan</option><option value="mantiene">Mantienen</option></select></div>'
+      '<div class="np-toolbar"><button class="nc-btn" type="button" id="np-emitir">Actualizar informe de este corte</button>'
+      + '<select id="np-filtro"><option value="">Todos los efectos</option><option value="baja">Bajan</option><option value="llamado">Llamados</option><option value="asciende">Suben o recuperan</option><option value="mantiene">Mantienen</option></select>'
+      + '<select id="np-filtro-estado"><option value="">Todos los estados</option><option value="cambio">Solicitaron cambios</option><option value="sin">Sin solicitud</option></select></div>'
+      + '<p class="nf-note">' + faseTxt + '</p>'
       + '<p id="np-emitir-msg" class="nf-note"></p>'
-      + '<div class="np-table-wrap"><table class="np-table" id="np-reps"><thead><tr><th>Estudiante</th><th>Plan</th><th>Clases</th><th>Exámenes</th><th>Promedio</th><th>Informe</th><th>Estudiante</th><th></th></tr></thead><tbody></tbody></table></div>'
+      + '<div class="np-table-wrap"><table class="np-table" id="np-reps"><thead><tr><th>Estudiante</th><th>Plan</th><th>Clases</th><th>Exámenes</th><th>Promedio</th><th>Informe</th><th>Estado</th><th></th></tr></thead><tbody></tbody></table></div>'
     );
     const body = host.querySelector('tbody');
     function draw() {
       const filtro = host.querySelector('#np-filtro').value;
+      const estado = host.querySelector('#np-filtro-estado').value;
       const list = rows.filter(function (r) {
+        if (estado === 'cambio' && !r.estudiante_obs) return false;
+        if (estado === 'sin' && r.estudiante_obs) return false;
         if (!filtro) return true;
         if (filtro === 'baja') return r.efecto === 'baja' || r.efecto === 'baja_124' || r.efecto === 'baja_ausencia';
         if (filtro === 'asciende') return r.efecto === 'asciende' || r.efecto === 'recupera';
         return r.efecto === filtro;
       });
       body.innerHTML = list.map(function (r) {
-        const ver = r.estudiante_obs ? 'Solicitó cambios' : 'De acuerdo';
-        const acciones = r.estado === 'confirmado'
-          ? (r.aplicado ? 'Confirmado' : 'Desestimado')
-          : '<button class="nc-btn small" type="button" data-go="1" data-id="' + r.id + '">Confirmar</button> <button class="nc-btn secondary small" type="button" data-go="0" data-id="' + r.id + '">Desestimar</button>';
+        const ver = r.estudiante_obs ? 'Solicitó cambios' : '—';
+        let acciones = '';
+        if (r.estado === 'confirmado') acciones = r.aplicado ? 'Confirmado' : 'Desestimado';
+        else if (r.estudiante_obs) {
+          acciones = '<button class="nc-btn small" type="button" data-go="1" data-id="' + r.id + '">Confirmar</button> <button class="nc-btn secondary small" type="button" data-go="0" data-id="' + r.id + '">Desestimar</button>';
+        } else if (corte.fase === 'envio') {
+          acciones = 'Cierre automático';
+        } else {
+          acciones = 'Se confirma el día de envío';
+        }
         return '<tr><td>' + esc(r.apellidos) + ', ' + esc(r.nombres) + '</td><td>' + esc(r.plan_etiqueta) + (r.plan_propuesto !== r.plan_vigente ? ' → ' + esc(r.plan_propuesto_etiqueta) : '') + '</td><td>' + pct(r.asistencia_clases) + '</td><td>' + pct(r.asistencia_examenes) + '</td><td>' + pct(r.promedio_sumativo) + '</td><td><span class="nf-badge ' + esc(r.efecto) + '">' + esc(EFECTO[r.efecto] || r.efecto) + '</span><div>' + esc(r.texto) + '</div></td><td>' + esc(ver) + (r.estudiante_obs ? '<div>' + esc(r.estudiante_obs) + '</div>' : '') + '</td><td>' + acciones + '</td></tr>';
-      }).join('') || '<tr><td colspan="8">Todavía no hay informes. Emití el corte.</td></tr>';
+      }).join('') || '<tr><td colspan="8">Todavía no hay informes para este filtro.</td></tr>';
     }
     host.querySelector('#np-filtro').onchange = draw;
+    host.querySelector('#np-filtro-estado').onchange = draw;
     draw();
     host.querySelector('#np-emitir').onclick = async function (ev) {
-      if (!window.confirm('Se calcula el informe de quienes tienen plan. Los informes ya confirmados no se modifican. Si volvés a emitir, se actualiza el informe y el estudiante puede pedir un cambio de nuevo.')) return;
+      if (!window.confirm('Se calcula el informe de todos los estudiantes. Quienes no tienen beca figuran en Plan Estándar. Los informes ya confirmados no se modifican. Si volvés a emitir, se actualiza el informe y el estudiante puede pedir un cambio de nuevo mientras la revisión siga abierta.')) return;
       const btn = ev.currentTarget;
       btn.disabled = true;
       try {
@@ -456,7 +476,7 @@
     if (codigo === 'pdp_plus' || codigo === 'pdp_a' || codigo === 'pdp_b') {
       return '<span class="nf-sello ' + esc(codigo) + '"><b>' + esc(etiqueta) + '</b></span>';
     }
-    return '<span class="nf-badge ' + esc(codigo || 'sin_plan') + '">' + esc(etiqueta || 'Sin plan') + '</span>';
+    return '<span class="nf-badge ' + esc(codigo || 'estandar') + '">' + esc(etiqueta || 'Plan Estándar') + '</span>';
   }
 
   function filaBusqueda(a) {
@@ -491,8 +511,7 @@
     const q = normalizarBusqueda(state.filtroQ);
     const qCi = String(state.filtroQ || '').replace(/[^0-9a-zA-Z]/g, '').toUpperCase();
     return rows.filter(function (a) {
-      if (state.filtroPlan === 'sin_plan' && a.plan) return false;
-      if (state.filtroPlan && state.filtroPlan !== 'sin_plan' && a.plan !== state.filtroPlan) return false;
+      if (state.filtroPlan && a.plan !== state.filtroPlan) return false;
       if (state.filtroNuevo === 'nuevo' && !a.alumno_nuevo) return false;
       if (state.filtroNuevo === 'viejo' && a.alumno_nuevo) return false;
       if (!q && !qCi) return true;
@@ -503,10 +522,10 @@
   }
 
   function contarPlanes(rows) {
-    const n = { todos: rows.length, sin_plan: 0, pdp_plus: 0, pdp_a: 0, pdp_b: 0, estandar: 0 };
+    const n = { todos: rows.length, pdp_plus: 0, pdp_a: 0, pdp_b: 0, estandar: 0 };
     rows.forEach(function (a) {
-      if (!a.plan) n.sin_plan += 1;
-      else if (n[a.plan] != null) n[a.plan] += 1;
+      const plan = a.plan || 'estandar';
+      if (n[plan] != null) n[plan] += 1;
     });
     return n;
   }
@@ -521,7 +540,6 @@
     const cuentas = contarPlanes(rows);
     const chips = [
       ['', 'Todos', cuentas.todos],
-      ['sin_plan', 'Sin beca', cuentas.sin_plan],
       ['pdp_plus', 'PDP +', cuentas.pdp_plus],
       ['pdp_a', 'PDP-A', cuentas.pdp_a],
       ['pdp_b', 'PDP-B', cuentas.pdp_b],
@@ -702,8 +720,12 @@
     };
     const des = host.querySelector('#np-des');
     if (des) des.onclick = async function () {
-      await api('/pdp/cuentas/' + id, { method: 'DELETE' });
-      abrirAlumno(host, id);
+      if (!window.confirm('Se quita el vínculo con la cuenta de Google. El estudiante deja de ver esta ficha hasta que se vuelva a vincular.')) return;
+      try {
+        const res = await api('/pdp/cuentas/' + id, { method: 'DELETE' });
+        msg.textContent = res.mensaje || 'Vínculo quitado.';
+        abrirAlumno(host, id);
+      } catch (e) { msg.textContent = e.message; }
     };
     host.querySelector('#np-foto').onchange = async function (ev) {
       const file = ev.target.files && ev.target.files[0];
@@ -720,27 +742,74 @@
     if (window.NC_Ficha && preview) window.NC_Ficha.mount(preview, data, { embed: true });
   }
 
+  async function quitarVinculo(alumnoId, etiqueta) {
+    const quien = etiqueta ? ' de ' + etiqueta : '';
+    if (!window.confirm('Se quita el vínculo' + quien + '. Esa cuenta de Google deja de ver la ficha hasta que se vuelva a vincular.')) return false;
+    await api('/pdp/cuentas/' + alumnoId, { method: 'DELETE' });
+    return true;
+  }
+
   async function renderCuentas(host) {
     const sols = await api('/pdp/solicitudes?estado=pendiente');
+    const cuentas = await api('/pdp/cuentas');
     host.innerHTML = card(
       '<h3 style="margin:0 0 8px">Solicitudes de vínculo</h3>'
       + '<p style="margin:0 0 10px;color:#64748b">El estudiante entra con Google, escribe su cédula y acá se aprueba.</p>'
-      + '<div class="np-table-wrap"><table class="np-table"><thead><tr><th>Cuenta</th><th>Cédula</th><th>Estudiante</th><th></th></tr></thead><tbody>'
+      + '<div class="np-table-wrap"><table class="np-table"><thead><tr><th>Cuenta</th><th>Cédula</th><th>Estudiante</th><th></th></tr></thead><tbody id="np-sols">'
       + (sols.length ? sols.map(function (s) {
         return '<tr><td>' + esc(s.email) + '</td><td>' + esc(s.ci) + '</td><td>' + esc(s.alumno || '—') + '</td><td><button class="nc-btn small" data-acc="aprobar" data-id="' + s.id + '" type="button">Aprobar</button> <button class="nc-btn secondary small" data-acc="rechazar" data-id="' + s.id + '" type="button">Rechazar</button></td></tr>';
       }).join('') : '<tr><td colspan="4">No hay solicitudes pendientes.</td></tr>')
       + '</tbody></table></div>'
     ) + card(
+      '<h3 style="margin:0 0 8px">Cuentas vinculadas</h3>'
+      + '<p style="margin:0 0 10px;color:#64748b">Si una cuenta quedó unida al estudiante equivocado, o hay que cambiar el correo, desvinculala acá.</p>'
+      + '<div class="np-field"><input id="np-cuenta-q" placeholder="Filtrar por correo, nombre o cédula"></div>'
+      + '<p id="np-cuenta-msg" class="nf-note"></p>'
+      + '<div id="np-cuentas" style="margin-top:10px"></div>'
+    ) + card(
       '<h3 style="margin:0 0 8px">Buscar una cuenta de Google</h3>'
       + '<div class="np-field"><input id="np-user-q" placeholder="Correo o nombre"></div><div id="np-users" style="margin-top:10px"></div>'
     );
-    host.querySelector('tbody').onclick = async function (ev) {
+    host.querySelector('#np-sols').onclick = async function (ev) {
       const btn = ev.target.closest('button');
       if (!btn) return;
       try {
         await api('/pdp/solicitudes/' + btn.dataset.id, { method: 'POST', body: { accion: btn.dataset.acc } });
         await switchSub('cuentas');
       } catch (e) { window.alert(e.message); }
+    };
+    const lista = Array.isArray(cuentas) ? cuentas : [];
+    const body = host.querySelector('#np-cuentas');
+    const msg = host.querySelector('#np-cuenta-msg');
+    function pintarCuentas() {
+      const q = String(host.querySelector('#np-cuenta-q').value || '').trim().toLowerCase();
+      const qCi = q.replace(/[^0-9a-z]/g, '');
+      const rows = lista.filter(function (c) {
+        if (!q) return true;
+        const texto = [c.email, c.nombres, c.apellidos, c.ci].join(' ').toLowerCase();
+        const ci = String(c.ci || '').replace(/[^0-9a-zA-Z]/g, '').toLowerCase();
+        return texto.indexOf(q) >= 0 || (qCi && ci.indexOf(qCi) >= 0);
+      });
+      body.innerHTML = rows.length ? rows.map(function (c) {
+        const nom = ((c.apellidos || '') + ', ' + (c.nombres || '')).replace(/^, |, $/g, '') || 'Estudiante';
+        const detalle = [c.ci ? 'CI ' + c.ci : '', c.email].filter(Boolean).join(' · ');
+        return '<div class="nf-row"><div><strong>' + esc(nom) + '</strong><div class="nf-note">' + esc(detalle) + '</div></div><button class="nc-btn danger small" type="button" data-des="' + c.alumno_id + '" data-nom="' + esc(nom) + '">Desvincular</button></div>';
+      }).join('') : '<p class="nf-note">' + (lista.length ? 'Ninguna cuenta coincide con ese filtro.' : 'Todavía no hay cuentas vinculadas.') + '</p>';
+    }
+    pintarCuentas();
+    host.querySelector('#np-cuenta-q').oninput = pintarCuentas;
+    body.onclick = async function (ev) {
+      const btn = ev.target.closest('button[data-des]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const ok = await quitarVinculo(btn.dataset.des, btn.dataset.nom);
+        if (!ok) { btn.disabled = false; return; }
+        await switchSub('cuentas');
+      } catch (e) {
+        msg.textContent = e.message;
+        btn.disabled = false;
+      }
     };
     let timer = 0;
     host.querySelector('#np-user-q').oninput = function (ev) {
@@ -750,9 +819,28 @@
         if (q.length < 2) return;
         const rows = await api('/pdp/usuarios?q=' + encodeURIComponent(q));
         host.querySelector('#np-users').innerHTML = rows.map(function (u) {
-          return '<div class="nf-row"><div><strong>' + esc(u.nombre || u.email) + '</strong><div class="nf-note">' + esc(u.email) + (u.alumno_id ? ' · ya vinculada' : '') + '</div></div></div>';
+          const vinculo = u.alumno_id
+            ? ' · vinculada a ' + (u.alumno || 'un estudiante') + (u.ci ? ' (CI ' + u.ci + ')' : '')
+            : '';
+          const accion = u.alumno_id
+            ? '<button class="nc-btn danger small" type="button" data-des="' + u.alumno_id + '" data-nom="' + esc(u.alumno || u.email) + '">Desvincular</button>'
+            : '';
+          return '<div class="nf-row"><div><strong>' + esc(u.nombre || u.email) + '</strong><div class="nf-note">' + esc(u.email) + esc(vinculo) + '</div></div>' + accion + '</div>';
         }).join('') || '<p class="nf-note">Sin cuentas.</p>';
       }, 250);
+    };
+    host.querySelector('#np-users').onclick = async function (ev) {
+      const btn = ev.target.closest('button[data-des]');
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        const ok = await quitarVinculo(btn.dataset.des, btn.dataset.nom);
+        if (!ok) { btn.disabled = false; return; }
+        await switchSub('cuentas');
+      } catch (e) {
+        window.alert(e.message);
+        btn.disabled = false;
+      }
     };
   }
 
