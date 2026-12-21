@@ -1470,6 +1470,7 @@
     asistencia: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/><path d="m8 15 2 2 5-5"/></svg>',
     puntajes: '<svg viewBox="0 0 24 24"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 16v-6"/><path d="M12 16V8"/><path d="M16 16v-9"/></svg>',
     reportes: '<svg viewBox="0 0 24 24"><path d="M7 3h8l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z"/><path d="M15 3v5h5"/><path d="M9 13h6M9 17h6"/></svg>',
+    pdp: '<svg viewBox="0 0 24 24"><path d="M12 3 5 6.5V12c0 4 2.8 7 7 8.5 4.2-1.5 7-4.5 7-8.5V6.5Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg>',
     admin: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a7.7 7.7 0 0 0 .1-1.9l2-1.2-2-3.4-2.3.5a7.4 7.4 0 0 0-1.6-1L15 4h-4l-.6 2.5a7.4 7.4 0 0 0-1.6 1L6.5 7l-2 3.4 2 1.2a7.7 7.7 0 0 0 .1 1.9l-2 1.2 2 3.4 2.3-.5a7.4 7.4 0 0 0 1.6 1L11 22h4l.6-2.5a7.4 7.4 0 0 0 1.6-1l2.3.5 2-3.4Z"/></svg>',
     search: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     bell: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 3a6 6 0 00-6 6v2.7L4 16h16l-2-4.3V9a6 6 0 00-6-6zm0 18a2.2 2.2 0 01-2.2-2h4.4A2.2 2.2 0 0112 21z"/></svg>',
@@ -1571,6 +1572,16 @@
       ],
     },
     {
+      id: 'pdp-main', label: 'Becas PDP', icon: 'pdp',
+      children: [
+        { label: 'Seguimiento', pdpSub: 'seguimiento', perm: 'admin' },
+        { label: 'Alertas', pdpSub: 'alertas', perm: 'admin' },
+        { label: 'Cortes', pdpSub: 'cortes', perm: 'admin' },
+        { label: 'Planes', pdpSub: 'planes', perm: 'admin' },
+        { label: 'Cuentas Google', pdpSub: 'cuentas', perm: 'admin' },
+      ],
+    },
+    {
       id: 'admin-main', label: 'Administrador', icon: 'admin',
       children: [
         { label: 'Asignación masiva', screen: 'asignacion-masiva', perm: 'students' },
@@ -1589,6 +1600,7 @@
     if (child.screen) opts.screen = child.screen;
     if (child.asistenciaSub) opts.asistenciaSub = child.asistenciaSub;
     if (child.examenesSub) opts.examenesSub = child.examenesSub;
+    if (child.pdpSub) opts.pdpSub = child.pdpSub;
     return opts;
   }
 
@@ -1620,6 +1632,7 @@
           if (c.screen && childBtn.dataset.screen === c.screen) return true;
           if (c.asistenciaSub && childBtn.dataset.asisSub === c.asistenciaSub) return true;
           if (c.examenesSub && childBtn.dataset.examSub === c.examenesSub) return true;
+          if (c.pdpSub && childBtn.dataset.pdpSub === c.pdpSub) return true;
           return false;
         }) || t.children[0];
         openTab(t.id, child ? childNavOpts(t.id, child) : {});
@@ -1642,6 +1655,7 @@
         if (child.screen) sb.dataset.screen = child.screen;
         if (child.asistenciaSub) sb.dataset.asisSub = child.asistenciaSub;
         if (child.examenesSub) sb.dataset.examSub = child.examenesSub;
+        if (child.pdpSub) sb.dataset.pdpSub = child.pdpSub;
         if (child.perm) sb.dataset.perm = child.perm;
         sb.onclick = (ev) => {
           ev.stopPropagation();
@@ -1735,6 +1749,7 @@
     const tabsToHide = [];
     if (!userPermissions.canViewReports()) tabsToHide.push('reportes-main');
     if (!userPermissions.isAdmin()) tabsToHide.push('puntajes-main');
+    if (!userPermissions.isAdmin()) tabsToHide.push('pdp-main');
     if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) tabsToHide.push('resultados-main');
     if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
       tabsToHide.push('admin-main');
@@ -1770,6 +1785,7 @@
     });
     const asisSub = extras.asistenciaSub || null;
     const examSub = extras.examenesSub || null;
+    const pdpSub = extras.pdpSub || null;
     const screen = extras.screen || null;
     document.querySelectorAll('.opm-nav-subitem').forEach(s => {
       let on = false;
@@ -1784,6 +1800,7 @@
         if (s.dataset.asisSub === 'simulacro' && String(asisSub).indexOf('simulacro') === 0) on = true;
       }
       if (s.dataset.examSub && examSub && s.dataset.examSub === examSub) on = true;
+      if (s.dataset.pdpSub && pdpSub && s.dataset.pdpSub === pdpSub) on = true;
       s.dataset.active = on ? '1' : '0';
     });
     const group = document.querySelector(`.opm-nav-group[data-tab="${id}"]`);
@@ -1955,10 +1972,14 @@
     const examSub = opts.examenesSub !== undefined
       ? opts.examenesSub
       : (window.NC_AppState ? window.NC_AppState.load().examenesSub : null);
+    const pdpSub = opts.pdpSub !== undefined
+      ? opts.pdpSub
+      : (window.NC_AppState ? window.NC_AppState.load().pdpSub : null);
     setActiveTab(route.mainTab, {
       screen: route.screen,
       asistenciaSub: asisSub,
       examenesSub: examSub,
+      pdpSub: pdpSub,
     });
     await loadBase(false);
 
@@ -1967,6 +1988,7 @@
       if (route.mainTab === 'dashboard') patch.screen = null;
       if (opts.asistenciaSub !== undefined) patch.asistenciaSub = opts.asistenciaSub;
       if (opts.examenesSub !== undefined) patch.examenesSub = opts.examenesSub;
+      if (opts.pdpSub !== undefined) patch.pdpSub = opts.pdpSub;
       window.NC_AppState.persistRoute(patch);
     }
 
@@ -2014,6 +2036,21 @@
         view.innerHTML = '<div class="nc-card"><p>Módulo de resultados no disponible. Compruebe que resultados.js esté cargado.</p></div>';
       }
       setActiveTab('resultados-main', {});
+    }
+
+    if (id === 'pdp-main') {
+      const sub = pdpSub || 'alertas';
+      if (window.NC_Pdp && typeof window.NC_Pdp.render === 'function') {
+        const alreadyMounted = !!(view && view.querySelector && view.querySelector('#nc-pdp-content'));
+        if (alreadyMounted && typeof window.NC_Pdp.switchSub === 'function') {
+          await window.NC_Pdp.switchSub(sub);
+        } else {
+          await window.NC_Pdp.render(view, { initialSub: sub });
+        }
+      } else {
+        view.innerHTML = '<div class="nc-card"><p>Módulo de becas no disponible. Compruebe que pdp.js esté cargado.</p></div>';
+      }
+      setActiveTab('pdp-main', { pdpSub: sub });
     }
 
     if (id === 'reportes-main' || route.mainTab === 'reportes-main') {
@@ -7010,7 +7047,7 @@
   let bootTab = bootState.mainTab || 'dashboard';
   const hiddenTabs = [];
   if (!userPermissions.canViewReports()) hiddenTabs.push('reportes-main');
-  if (!userPermissions.isAdmin()) hiddenTabs.push('puntajes-main');
+  if (!userPermissions.isAdmin()) hiddenTabs.push('puntajes-main', 'pdp-main');
   if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) hiddenTabs.push('resultados-main');
   if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
     hiddenTabs.push('admin-main');
@@ -7022,6 +7059,7 @@
     screen: bootState.screen,
     asistenciaSub: bootState.asistenciaSub,
     examenesSub: bootState.examenesSub,
+    pdpSub: bootState.pdpSub,
   });
 
   if (window.NC_AppState) {

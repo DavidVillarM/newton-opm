@@ -22,6 +22,7 @@
       screen: null,
       asistenciaSub: null,
       examenesSub: null,
+      pdpSub: null,
       modal: null,
       conductaDraft: null,
       examenesCargarDraft: null,
@@ -65,6 +66,7 @@
     if (fields.screen !== undefined) p.screen = fields.screen;
     if (fields.asistenciaSub !== undefined) p.asistenciaSub = fields.asistenciaSub;
     if (fields.examenesSub !== undefined) p.examenesSub = fields.examenesSub;
+    if (fields.pdpSub !== undefined) p.pdpSub = fields.pdpSub;
     return save(p);
   }
 
