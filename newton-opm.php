@@ -24,6 +24,7 @@ require_once NC_PATH . 'includes/class-nc-rest-asistencia.php';
 require_once NC_PATH . 'includes/class-nc-rest-examenes.php';
 require_once NC_PATH . 'includes/class-nc-rest-publicar.php';
 require_once NC_PATH . 'includes/class-nc-rest-docente.php';
+require_once NC_PATH . 'includes/class-nc-revision.php';
 require_once NC_PATH . 'includes/class-nc-pdp-db.php';
 require_once NC_PATH . 'includes/class-nc-pdp.php';
 require_once NC_PATH . 'includes/class-nc-rest-pdp.php';
@@ -37,6 +38,8 @@ register_activation_hook(__FILE__, function () {
   NC_Examenes_DB::ensure_schema();
   update_option('nc_examenes_schema_version', NC_Examenes_DB::schema_version(), false);
   NC_Pdp_DB::activate();
+  NC_Revision::ensure_schema();
+  update_option('nc_revision_schema_version', NC_Revision::schema_version(), false);
 });
 
 // Migraciones de esquema: solo cuando cambia la versión (no dbDelta en cada página).
@@ -46,6 +49,7 @@ add_action('plugins_loaded', function () {
     NC_Asistencia_DB::maybe_upgrade();
     NC_Examenes_DB::maybe_upgrade();
     NC_Pdp_DB::maybe_upgrade();
+    NC_Revision::maybe_upgrade();
   } catch (Throwable $e) {
     error_log('[NC] schema upgrade: ' . $e->getMessage());
   }

@@ -380,6 +380,11 @@
     canViewReports() {
       return this.permissions?.can_view_reports || false;
     }
+
+    /** Docentes con materias y administradores: Exámenes > Revisar exámenes. */
+    canReviewExamenes() {
+      return this.permissions?.can_review_examenes || false;
+    }
   }
 
   // Función auxiliar para eliminación masiva
@@ -1554,12 +1559,13 @@
       ],
     },
     {
-      id: 'puntajes-main', label: 'Puntajes', icon: 'puntajes',
+      id: 'puntajes-main', label: 'Exámenes', icon: 'puntajes',
       children: [
-        { label: 'Crear examen', examenesSub: 'crear' },
-        { label: 'Medicina (importar)', examenesSub: 'medicina' },
-        { label: 'Cargar puntajes', examenesSub: 'cargar' },
-        { label: 'Ver puntajes', examenesSub: 'ver' },
+        { label: 'Crear examen', examenesSub: 'crear', perm: 'admin' },
+        { label: 'Medicina (importar)', examenesSub: 'medicina', perm: 'admin' },
+        { label: 'Cargar puntajes', examenesSub: 'cargar', perm: 'admin' },
+        { label: 'Ver puntajes', examenesSub: 'ver', perm: 'admin' },
+        { label: 'Revisar exámenes', examenesSub: 'revisar', perm: 'revision' },
         { label: 'Borrar exámenes', examenesSub: 'borrar', perm: 'admin' },
       ],
     },
@@ -1749,7 +1755,7 @@
     await userPermissions.load();
     const tabsToHide = [];
     if (!userPermissions.canViewReports()) tabsToHide.push('reportes-main');
-    if (!userPermissions.isAdmin()) tabsToHide.push('puntajes-main');
+    if (!userPermissions.isAdmin() && !userPermissions.canReviewExamenes()) tabsToHide.push('puntajes-main');
     if (!userPermissions.isAdmin()) tabsToHide.push('pdp-main');
     if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) tabsToHide.push('resultados-main');
     if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
@@ -1768,9 +1774,26 @@
       if (perm === 'courses') hide = !userPermissions.canManageCourses();
       if (perm === 'aulas') hide = !userPermissions.canManageAulas();
       if (perm === 'facultades') hide = !userPermissions.canManageFacultades();
+      if (perm === 'revision') hide = !userPermissions.canReviewExamenes();
       if (hide) item.style.display = 'none';
     });
+    actualizarPendientesRevision();
   })();
+
+  /** Cantidad de pedidos de cambio pendientes junto a "Revisar exámenes" (menú y acción rápida). */
+  async function actualizarPendientesRevision() {
+    if (!userPermissions.canReviewExamenes()) return;
+    let n = 0;
+    try {
+      const r = await api('/revision/resumen');
+      n = Number(r && r.pendientes) || 0;
+    } catch (e) { return; }
+    const txt = 'Revisar exámenes' + (n > 0 ? ' (' + n + ')' : '');
+    document.querySelectorAll('.opm-nav-subitem[data-exam-sub="revisar"]').forEach(b => { b.textContent = txt; });
+    const q = document.querySelector('#nc_dash_go_revisar span');
+    if (q) q.textContent = txt;
+  }
+  window.NC_actualizarPendientesRevision = actualizarPendientesRevision;
 
   function setActiveTab(id, extras = {}) {
     extras = extras || {};
@@ -2019,7 +2042,15 @@
       setActiveTab('asistencia-main', { asistenciaSub: navAsis });
     }
 
-    if (id === 'puntajes-main' || id === 'puntajes') {
+    if ((id === 'puntajes-main' || id === 'puntajes') && !userPermissions.isAdmin()) {
+      // Docentes: en Exámenes solo ven Revisar exámenes.
+      if (window.NC_Revision && typeof window.NC_Revision.render === 'function') {
+        await window.NC_Revision.render(view);
+      } else {
+        view.innerHTML = '<div class="nc-card"><p>Módulo de revisión no disponible. Compruebe que revision.js esté cargado.</p></div>';
+      }
+      setActiveTab('puntajes-main', { examenesSub: 'revisar' });
+    } else if (id === 'puntajes-main' || id === 'puntajes') {
       const sub = examSub;
       if (window.NC_Examenes && typeof window.NC_Examenes.render === 'function') {
         await window.NC_Examenes.render(view, { initialSub: sub });
@@ -2273,6 +2304,7 @@
             <button type="button" class="opm-quick-btn" id="nc_dash_go_puntajes"><span>Crear examen</span><span class="ico green">${opmIcons.puntajes}</span></button>
             <button type="button" class="opm-quick-btn" id="nc_dash_go_conducta"><span>Ver conducta</span><span class="ico violet">${opmIcons.conducta}</span></button>
             <button type="button" class="opm-quick-btn" id="nc_dash_go_admin"><span>Cargar puntajes</span><span class="ico gold">${opmIcons.admin}</span></button>
+            <button type="button" class="opm-quick-btn" id="nc_dash_go_revisar"><span>Revisar exámenes</span><span class="ico violet">${opmIcons.puntajes}</span></button>
             <button type="button" class="opm-quick-btn" id="nc_dash_go_reportes"><span>Generar reportes</span><span class="ico">${opmIcons.reportes}</span></button>
             <button type="button" class="opm-quick-btn" id="opm_dash_go_materias"><span>Gestionar materias</span><span class="ico">${opmIcons.admin}</span></button>
           </div>
@@ -2300,7 +2332,7 @@
           <div class="opm-modules">
             <button type="button" class="opm-mod" data-goto="conducta-main"><span class="opm-mod-ico blue">${opmIcons.conducta}</span><span><b>Conducta</b><small>Registro y seguimiento individual y grupal.</small></span></button>
             <button type="button" class="opm-mod" data-goto="asistencia-main"><span class="opm-mod-ico green">${opmIcons.asistencia}</span><span><b>Asistencia</b><small>Control, reportes y análisis de asistencia.</small></span></button>
-            <button type="button" class="opm-mod" data-goto="puntajes-main"><span class="opm-mod-ico violet">${opmIcons.puntajes}</span><span><b>Puntajes</b><small>Carga y gestión de exámenes.</small></span></button>
+            <button type="button" class="opm-mod" data-goto="puntajes-main"><span class="opm-mod-ico violet">${opmIcons.puntajes}</span><span><b>Exámenes</b><small>Carga, gestión y revisión de exámenes.</small></span></button>
             <button type="button" class="opm-mod" data-goto="reportes-main"><span class="opm-mod-ico gold">${opmIcons.reportes}</span><span><b>Reportes</b><small>Reportes de asistencia, rendimiento y más.</small></span></button>
             <button type="button" class="opm-mod" data-goto="admin-main"><span class="opm-mod-ico navy">${opmIcons.admin}</span><span><b>Administrador</b><small>Gestión de materias, grupos y asignación masiva.</small></span></button>
           </div>
@@ -2359,6 +2391,12 @@
     if (dashGoReportes) dashGoReportes.onclick = () => openTab('reportes-main');
     if (dashGoAdmin) dashGoAdmin.onclick = () => openTab('puntajes-main', { examenesSub: 'cargar' });
     if (dashGoMaterias) dashGoMaterias.onclick = () => openTab('asistencia-main', { asistenciaSub: 'materias' });
+    const dashGoRevisar = document.getElementById('nc_dash_go_revisar');
+    if (dashGoRevisar) {
+      dashGoRevisar.onclick = () => openTab('puntajes-main', { examenesSub: 'revisar' });
+      if (!userPermissions.canReviewExamenes()) dashGoRevisar.style.display = 'none';
+      else actualizarPendientesRevision();
+    }
     if (!userPermissions.isAdmin() && dashGoPuntajes) dashGoPuntajes.style.display = 'none';
     if (!userPermissions.isAdmin() && dashGoAdmin) dashGoAdmin.style.display = 'none';
     if (!userPermissions.canViewReports() && dashGoReportes) dashGoReportes.style.display = 'none';
@@ -2369,7 +2407,7 @@
     }
 
     card.querySelectorAll('.opm-mod[data-goto]').forEach(btn => {
-      if (btn.dataset.goto === 'puntajes-main' && !userPermissions.isAdmin()) btn.style.display = 'none';
+      if (btn.dataset.goto === 'puntajes-main' && !userPermissions.isAdmin() && !userPermissions.canReviewExamenes()) btn.style.display = 'none';
       if (btn.dataset.goto === 'reportes-main' && !userPermissions.canViewReports()) btn.style.display = 'none';
       if (btn.dataset.goto === 'admin-main' && !userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) btn.style.display = 'none';
       btn.onclick = () => openTab(btn.dataset.goto);
@@ -7048,7 +7086,17 @@
   let bootTab = bootState.mainTab || 'dashboard';
   const hiddenTabs = [];
   if (!userPermissions.canViewReports()) hiddenTabs.push('reportes-main');
-  if (!userPermissions.isAdmin()) hiddenTabs.push('puntajes-main', 'pdp-main');
+  if (!userPermissions.isAdmin()) hiddenTabs.push('pdp-main');
+  if (!userPermissions.isAdmin() && !userPermissions.canReviewExamenes()) hiddenTabs.push('puntajes-main');
+  // Enlace de los avisos de pedidos de cambio (correo y notificaciones): .../opm/#revisar-examenes
+  let bootExamSub = bootState.examenesSub;
+  if (window.location.hash === '#revisar-examenes' && userPermissions.canReviewExamenes()) {
+    bootTab = 'puntajes-main';
+    bootExamSub = 'revisar';
+  }
+  window.addEventListener('hashchange', () => {
+    if (window.location.hash === '#revisar-examenes' && userPermissions.canReviewExamenes()) openTab('puntajes-main', { examenesSub: 'revisar' });
+  });
   if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) hiddenTabs.push('resultados-main');
   if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
     hiddenTabs.push('admin-main');
@@ -7059,7 +7107,7 @@
     skipPersist: true,
     screen: bootState.screen,
     asistenciaSub: bootState.asistenciaSub,
-    examenesSub: bootState.examenesSub,
+    examenesSub: bootExamSub,
     pdpSub: bootState.pdpSub,
   });
 

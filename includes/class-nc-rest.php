@@ -510,6 +510,7 @@ class NC_Rest {
     NC_Rest_Examenes::register_routes($ns);
     NC_Rest_Publicar::register_routes($ns);
     NC_Rest_Docente::register_routes($ns);
+    NC_Revision::register_routes($ns);
   }
 
   // ---------------- Helpers ----------------
@@ -5566,6 +5567,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         'can_view_reportes_asistencia' => $can_view_reportes_asistencia,
         'can_manage_attendance' => NC_Roles::user_can_manage_all_attendance(),
         'is_docente_or_oficina' => NC_Roles::user_is_docente_or_oficina(),
+        'can_review_examenes' => class_exists('NC_Revision') && NC_Revision::can_review(),
         'display_name' => $display_name,
         'role_label' => $role_label,
       ]);
