@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Newton OPM
- * Description: Sistema integral de gestión académica para Newton: conducta, asistencia y exámenes.
+ * Description: Sistema integral de gestión académica para Newton: conducta, asistencia, exámenes y becas PDP.
  * Version: 0.1.0
  * Author: David Villar
  * Author URI: https://github.com/DavidVillarM
@@ -24,6 +24,10 @@ require_once NC_PATH . 'includes/class-nc-rest-asistencia.php';
 require_once NC_PATH . 'includes/class-nc-rest-examenes.php';
 require_once NC_PATH . 'includes/class-nc-rest-publicar.php';
 require_once NC_PATH . 'includes/class-nc-rest-docente.php';
+require_once NC_PATH . 'includes/class-nc-pdp-db.php';
+require_once NC_PATH . 'includes/class-nc-pdp.php';
+require_once NC_PATH . 'includes/class-nc-rest-pdp.php';
+require_once NC_PATH . 'includes/class-nc-ficha.php';
 require_once NC_PATH . 'includes/class-nc-shortcode.php';
 
 register_activation_hook(__FILE__, function () {
@@ -32,6 +36,7 @@ register_activation_hook(__FILE__, function () {
   update_option('nc_asistencia_schema_version', NC_Asistencia_DB::schema_version(), false);
   NC_Examenes_DB::ensure_schema();
   update_option('nc_examenes_schema_version', NC_Examenes_DB::schema_version(), false);
+  NC_Pdp_DB::activate();
 });
 
 // Migraciones de esquema: solo cuando cambia la versión (no dbDelta en cada página).
@@ -40,6 +45,7 @@ add_action('plugins_loaded', function () {
     NC_DB::maybe_upgrade();
     NC_Asistencia_DB::maybe_upgrade();
     NC_Examenes_DB::maybe_upgrade();
+    NC_Pdp_DB::maybe_upgrade();
   } catch (Throwable $e) {
     error_log('[NC] schema upgrade: ' . $e->getMessage());
   }
@@ -59,9 +65,11 @@ add_filter('rest_pre_serve_request', function ($served, $result, $request, $serv
 add_action('init', function () {
   NC_Roles::init();
   NC_Shortcode::init();
+  NC_Ficha::init();
 });
 
 add_action('rest_api_init', function () {
   NC_Rest::init();
   NC_Rest_Docente::init();
+  NC_Rest_Pdp::init();
 });
