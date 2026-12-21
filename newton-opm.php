@@ -27,6 +27,7 @@ require_once NC_PATH . 'includes/class-nc-rest-docente.php';
 require_once NC_PATH . 'includes/class-nc-pdp-db.php';
 require_once NC_PATH . 'includes/class-nc-pdp.php';
 require_once NC_PATH . 'includes/class-nc-rest-pdp.php';
+require_once NC_PATH . 'includes/class-nc-notificaciones.php';
 require_once NC_PATH . 'includes/class-nc-ficha.php';
 require_once NC_PATH . 'includes/class-nc-shortcode.php';
 
@@ -37,6 +38,7 @@ register_activation_hook(__FILE__, function () {
   NC_Examenes_DB::ensure_schema();
   update_option('nc_examenes_schema_version', NC_Examenes_DB::schema_version(), false);
   NC_Pdp_DB::activate();
+  NC_Notificaciones::maybe_upgrade();
 });
 
 // Migraciones de esquema: solo cuando cambia la versión (no dbDelta en cada página).
@@ -46,6 +48,7 @@ add_action('plugins_loaded', function () {
     NC_Asistencia_DB::maybe_upgrade();
     NC_Examenes_DB::maybe_upgrade();
     NC_Pdp_DB::maybe_upgrade();
+    NC_Notificaciones::maybe_upgrade();
   } catch (Throwable $e) {
     error_log('[NC] schema upgrade: ' . $e->getMessage());
   }
@@ -66,10 +69,12 @@ add_action('init', function () {
   NC_Roles::init();
   NC_Shortcode::init();
   NC_Ficha::init();
+  NC_Notificaciones::init();
 });
 
 add_action('rest_api_init', function () {
   NC_Rest::init();
   NC_Rest_Docente::init();
   NC_Rest_Pdp::init();
+  NC_Notificaciones::register_routes('conducta/v1');
 });
