@@ -12,6 +12,12 @@ if (!defined('ABSPATH')) exit;
  *   POST   /examenes/publicar                     publicar o reemplazar (dry_run=true solo valida)
  *   GET    /examenes/publicar?origen_id=...       estado de un examen publicado
  *   DELETE /examenes/publicar/(?P<origen_id>...)  despublicar (oculta; los datos quedan)
+ *   GET    /examenes/publicar/clasificacion       cursos activos con sus facultades y carreras, para clasificar
+ *
+ * Clasificación: el cuerpo trae clasificacion = {cursos: [ids], facultades: [ids], carreras: [ids]} (al menos uno).
+ * Se guarda en conducta_examen_clasificacion. Al publicar (notificar, por defecto true) se avisa con
+ * NC_Notificaciones a los docentes de esos cursos y de las materias del examen, y a los alumnos de la
+ * clasificación que tienen cuenta vinculada (Mi ficha). Ver destinatarios().
  */
 class NC_Rest_Publicar {
 
@@ -27,6 +33,13 @@ class NC_Rest_Publicar {
       [
         'methods'             => WP_REST_Server::READABLE,
         'callback'            => [__CLASS__, 'estado'],
+        'permission_callback' => [__CLASS__, 'can_publish'],
+      ],
+    ]);
+    register_rest_route($ns, '/examenes/publicar/clasificacion', [
+      [
+        'methods'             => WP_REST_Server::READABLE,
+        'callback'            => [__CLASS__, 'opciones_clasificacion'],
         'permission_callback' => [__CLASS__, 'can_publish'],
       ],
     ]);
@@ -185,6 +198,28 @@ class NC_Rest_Publicar {
     }
     if ($lista && !$alumnos) $errores[] = 'Ningún alumno es válido.';
 
+    // Clasificación: cursos, facultades y carreras (varios de cada uno; al menos uno en total).
+    $clasif = ['curso' => [], 'facultad' => [], 'carrera' => []];
+    $cp = $p['clasificacion'] ?? null;
+    if (!is_array($cp)) {
+      $errores[] = 'Falta clasificar el examen por Curso, Facultad y Carrera (actualizá nw-sys).';
+    } else {
+      $tablas = ['curso' => ['cursos', 'conducta_cursos'], 'facultad' => ['facultades', 'conducta_facultades'],
+                 'carrera' => ['carreras', 'conducta_carreras']];
+      foreach ($tablas as $tipo => [$clave, $tabla]) {
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($cp[$clave] ?? [])))));
+        if (!$ids) continue;
+        $ok = array_map('intval', (array) $wpdb->get_col(
+          "SELECT id FROM {$wpdb->prefix}$tabla WHERE id IN (" . implode(',', $ids) . ")"
+        ));
+        foreach (array_diff($ids, $ok) as $mal) $errores[] = "$tipo $mal no existe en OPM.";
+        $clasif[$tipo] = $ok;
+      }
+      if (!$clasif['curso'] && !$clasif['facultad'] && !$clasif['carrera']) {
+        $errores[] = 'Elegí al menos un Curso, una Facultad o una Carrera para el examen.';
+      }
+    }
+
     return [[
       'origen'    => self::origen_de($p),
       'origen_id' => $origen_id,
@@ -195,6 +230,8 @@ class NC_Rest_Publicar {
       'materias'  => $materias,
       'items'     => $items,
       'alumnos'   => $alumnos,
+      'clasif'    => $clasif,
+      'notificar' => !array_key_exists('notificar', $p) || !empty($p['notificar']),
     ], $errores, $rechazados];
   }
 
@@ -240,6 +277,12 @@ class NC_Rest_Publicar {
       'items'      => count($d['items']),
       'rechazados' => $rechazados,
     ];
+    $dest = self::destinatarios($d['clasif'], array_keys($d['materias']));
+    $resumen['destinatarios'] = [
+      'alumnos'            => count($dest['alumnos']),
+      'alumnos_con_cuenta' => count($dest['usuarios_alumnos']),
+      'docentes'           => count($dest['docentes']),
+    ];
     if ($dry) return new WP_REST_Response($resumen + ['dry_run' => true], 200);
 
     $user_id = get_current_user_id();
@@ -248,6 +291,7 @@ class NC_Rest_Publicar {
       $fila = [
         'nombre'        => $d['nombre'],
         'tipo'          => $d['tipo'],
+        'curso_id'      => $d['clasif']['curso'][0] ?? null,   // el primero, para las listas que muestran un curso
         'fecha'         => $d['fecha'],
         'activo'        => 1,
         'origen'        => $d['origen'],
@@ -314,6 +358,15 @@ class NC_Rest_Publicar {
       if (!self::insert_many(self::t('examen_respuestas'),
         ['examen_id', 'alumno_id', 'item_id', 'respuesta_alumno', 'es_correcta', 'puntos_obtenidos'],
         ['%d', '%d', '%d', '%s', '%d', '%f'], $resp)) throw new RuntimeException('respuestas');
+      if ($wpdb->delete(self::t('examen_clasificacion'), ['examen_id' => $examen_id], ['%d']) === false) {
+        throw new RuntimeException('clasificacion');
+      }
+      $rows = [];
+      foreach ($d['clasif'] as $tipo => $ids) foreach ($ids as $rid) $rows[] = [$examen_id, $tipo, $rid];
+      if ($rows && !self::insert_many(self::t('examen_clasificacion'), ['examen_id', 'tipo', 'ref_id'], ['%d', '%s', '%d'], $rows)) {
+        throw new RuntimeException('clasificacion');
+      }
+
       $rows = [];
       foreach (array_keys($aulas) as $au) $rows[] = [$examen_id, $au];
       if ($rows && !self::insert_many(self::t('examen_aulas'), ['examen_id', 'aula_id'], ['%d', '%d'], $rows)) {
@@ -328,7 +381,115 @@ class NC_Rest_Publicar {
     error_log(sprintf('[NC_Publicar] examen %d (%s:%s) publicado por usuario %d: %d alumnos, %d ítems, %d rechazados',
       $examen_id, $d['origen'], $d['origen_id'], $user_id, count($d['alumnos']), count($d['items']), count($rechazados)));
     $resumen['examen_id'] = $examen_id;
+    $resumen['notificados'] = null;
+    if ($d['notificar'] && class_exists('NC_Notificaciones')) {
+      $ya_publicado = $existente && !empty($existente['publicado_at']);
+      $resumen['notificados'] = self::notificar($examen_id, $d, $dest, $ya_publicado);
+    }
     return new WP_REST_Response($resumen, $existente ? 200 : 201);
+  }
+
+  /**
+   * Quiénes reciben el aviso de un examen clasificado.
+   *  - Alumnos activos que cumplen las dos condiciones (cada una se aplica solo si se eligió algo):
+   *      curso:  están en alguno de los cursos (conducta_alumno_cursos o su curso principal);
+   *      facultad/carrera: su carrera está elegida, o su facultad está elegida sin elegir ninguna carrera de ella.
+   *    Solo se pueden avisar los que tienen cuenta vinculada en Mi ficha (usuarios_alumnos).
+   *  - Docentes: los de las materias de esos cursos y los de las materias del examen.
+   */
+  public static function destinatarios(array $clasif, array $materia_ids = []): array {
+    global $wpdb;
+    $cursos = array_map('intval', $clasif['curso'] ?? []);
+    $facs = array_map('intval', $clasif['facultad'] ?? []);
+    $cars = array_map('intval', $clasif['carrera'] ?? []);
+    $alumnos = [];
+    if ($cursos || $facs || $cars) {
+      $t_al = self::t('alumnos');
+      $t_ac = self::t('alumno_cursos');
+      $where = ['a.activo=1'];
+      if ($cursos) {
+        $in = implode(',', $cursos);
+        $where[] = "(a.curso_id IN ($in) OR EXISTS (SELECT 1 FROM $t_ac ac WHERE ac.alumno_id=a.id AND ac.activo=1 AND ac.curso_id IN ($in)))";
+      }
+      if ($facs || $cars) {
+        $facs_de_cars = $cars ? array_map('intval', (array) $wpdb->get_col(
+          "SELECT DISTINCT facultad_id FROM " . self::t('carreras') . " WHERE id IN (" . implode(',', $cars) . ")"
+        )) : [];
+        $facs_solas = array_values(array_diff($facs, $facs_de_cars));
+        $o = [];
+        if ($cars) $o[] = 'a.carrera_id IN (' . implode(',', $cars) . ')';
+        if ($facs_solas) $o[] = 'a.facultad_id IN (' . implode(',', $facs_solas) . ')';
+        $where[] = '(' . implode(' OR ', $o) . ')';
+      }
+      $alumnos = array_map('intval', (array) $wpdb->get_col("SELECT a.id FROM $t_al a WHERE " . implode(' AND ', $where)));
+    }
+    $docentes = [];
+    $usuarios_alumnos = [];
+    if (class_exists('NC_Notificaciones')) {
+      $docentes = array_values(array_unique(array_merge(
+        NC_Notificaciones::docentes_de_cursos($cursos),
+        NC_Notificaciones::docentes_de_materias($materia_ids)
+      )));
+      $usuarios_alumnos = NC_Notificaciones::usuarios_de_alumnos($alumnos);
+    }
+    return ['alumnos' => $alumnos, 'usuarios_alumnos' => $usuarios_alumnos, 'docentes' => $docentes];
+  }
+
+  private static function notificar(int $examen_id, array $d, array $dest, bool $actualizado): array {
+    $fecha = date_i18n('d/m/Y', strtotime($d['fecha']));
+    $titulo = ($actualizado ? 'Resultados actualizados: ' : 'Resultados publicados: ') . $d['nombre'];
+    $base = 'Ya están ' . ($actualizado ? 'actualizados ' : '') . "los resultados del examen {$d['nombre']} del $fecha.";
+    $ref = ['ref_tipo' => 'examen', 'ref_id' => $examen_id];
+    $ficha = (string) apply_filters('nc_ficha_url', home_url('/mi-ficha/'));
+    $opm = (string) apply_filters('nc_opm_url', home_url('/opm/'));
+    $a = NC_Notificaciones::enviar($dest['usuarios_alumnos'], 'resultados', $titulo,
+      $base . ' Entrá a Mi ficha para ver tu puntaje y tus respuestas.', $ref + ['url' => $ficha]);
+    $doc = array_values(array_diff($dest['docentes'], $dest['usuarios_alumnos']));
+    $b = NC_Notificaciones::enviar($doc, 'resultados', $titulo,
+      $base . ' Podés verlos en OPM > Resultados.', $ref + ['url' => $opm]);
+    return ['alumnos' => $a['usuarios'], 'docentes' => $b['usuarios'], 'emails' => $a['emails'] + $b['emails']];
+  }
+
+  /**
+   * Cursos activos, cada uno con las facultades y carreras que tiene (la del curso, si la tiene, y las de
+   * sus alumnos activos), más todas las facultades y carreras activas. Lo usa nw-sys para clasificar.
+   */
+  public static function opciones_clasificacion() {
+    global $wpdb;
+    $t_cur = self::t('cursos');
+    $t_al = self::t('alumnos');
+    $t_ac = self::t('alumno_cursos');
+    $cursos = (array) $wpdb->get_results("SELECT id, nombre, facultad_id, carrera_id FROM $t_cur WHERE activo=1 ORDER BY nombre", ARRAY_A);
+    $lazos = (array) $wpdb->get_results(
+      "SELECT x.curso_id, a.facultad_id, a.carrera_id, COUNT(DISTINCT a.id) n FROM (
+         SELECT id AS alumno_id, curso_id FROM $t_al WHERE activo=1 AND curso_id IS NOT NULL
+         UNION SELECT alumno_id, curso_id FROM $t_ac WHERE activo=1
+       ) x JOIN $t_al a ON a.id=x.alumno_id AND a.activo=1
+       GROUP BY x.curso_id, a.facultad_id, a.carrera_id", ARRAY_A);
+    $por = [];
+    foreach ($lazos as $l) {
+      $c = (int) $l['curso_id'];
+      if ($l['facultad_id']) $por[$c]['f'][(int) $l['facultad_id']] = true;
+      if ($l['carrera_id']) $por[$c]['k'][(int) $l['carrera_id']] = true;
+      $por[$c]['n'] = ($por[$c]['n'] ?? 0) + (int) $l['n'];
+    }
+    $out = [];
+    foreach ($cursos as $c) {
+      $id = (int) $c['id'];
+      $f = array_keys($por[$id]['f'] ?? []);
+      $k = array_keys($por[$id]['k'] ?? []);
+      if ($c['facultad_id']) $f[] = (int) $c['facultad_id'];
+      if ($c['carrera_id']) $k[] = (int) $c['carrera_id'];
+      $out[] = ['id' => $id, 'nombre' => $c['nombre'], 'alumnos' => (int) ($por[$id]['n'] ?? 0),
+                'facultades' => array_values(array_unique($f)), 'carreras' => array_values(array_unique($k))];
+    }
+    $facs = (array) $wpdb->get_results("SELECT id, nombre FROM " . self::t('facultades') . " WHERE activo=1 ORDER BY nombre", ARRAY_A);
+    $cars = (array) $wpdb->get_results("SELECT id, nombre, facultad_id FROM " . self::t('carreras') . " WHERE activo=1 ORDER BY nombre", ARRAY_A);
+    foreach ($facs as &$f) $f['id'] = (int) $f['id'];
+    unset($f);
+    foreach ($cars as &$k) { $k['id'] = (int) $k['id']; $k['facultad_id'] = (int) $k['facultad_id']; }
+    unset($k);
+    return new WP_REST_Response(['cursos' => $out, 'facultades' => $facs, 'carreras' => $cars], 200);
   }
 
   public static function estado(WP_REST_Request $req) {
@@ -350,7 +511,20 @@ class NC_Rest_Publicar {
       'fecha'        => $ex['fecha'],
       'publicado_at' => $ex['publicado_at'],
       'alumnos'      => $n,
+      'clasificacion' => self::clasificacion_de((int) $ex['id']),
     ], 200);
+  }
+
+  public static function clasificacion_de(int $examen_id): array {
+    global $wpdb;
+    $out = ['cursos' => [], 'facultades' => [], 'carreras' => []];
+    $map = ['curso' => 'cursos', 'facultad' => 'facultades', 'carrera' => 'carreras'];
+    foreach ((array) $wpdb->get_results($wpdb->prepare(
+      "SELECT tipo, ref_id FROM " . self::t('examen_clasificacion') . " WHERE examen_id=%d ORDER BY id", $examen_id
+    ), ARRAY_A) as $r) {
+      if (isset($map[$r['tipo']])) $out[$map[$r['tipo']]][] = (int) $r['ref_id'];
+    }
+    return $out;
   }
 
   public static function despublicar(WP_REST_Request $req) {
