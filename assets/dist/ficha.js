@@ -491,6 +491,9 @@
         if (!por[q.materia]) { por[q.materia] = []; orden.push(q.materia); }
         por[q.materia].push(q);
       });
+      orden.sort(function (a, b) {
+        return Math.min.apply(null, por[a].map(function (q) { return q.n; })) - Math.min.apply(null, por[b].map(function (q) { return q.n; }));
+      });
       const bloques = orden.map(function (m) {
         const qs = por[m];
         const ok = qs.filter(function (q) { return q.ok; }).length;
@@ -570,6 +573,20 @@
           groups.push(index[k]);
         }
         index[k].lineas.push(r);
+      });
+      // Materias en el orden en que aparecen en el examen que recibió el alumno (primera pregunta de cada una);
+      // sin respuestas por pregunta, queda el orden alfabético de siempre.
+      groups.forEach(function (g) {
+        const primera = {};
+        (preguntas[g.examen_id] || []).forEach(function (q) {
+          if (!(q.materia in primera) || q.n < primera[q.materia]) primera[q.materia] = q.n;
+        });
+        if (!Object.keys(primera).length) return;
+        g.lineas.sort(function (a, b) {
+          const pa = a.materia in primera ? primera[a.materia] : Infinity;
+          const pb = b.materia in primera ? primera[b.materia] : Infinity;
+          return pa - pb || String(a.materia).localeCompare(String(b.materia), 'es');
+        });
       });
       if (!groups.length) {
         host.innerHTML = '<p class="nf-note">No hay puntajes cargados para este filtro.</p>';
