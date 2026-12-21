@@ -49,6 +49,7 @@
     { id: 'medicina', label: 'Medicina (importar)' },
     { id: 'cargar', label: 'Cargar puntajes' },
     { id: 'ver', label: 'Ver puntajes' },
+    { id: 'borrar', label: 'Borrar exámenes', adminOnly: true },
   ];
 
   /** Refresco sub-pestaña desde handlers fuera del closure de render (p. ej. tras crear examen). */
@@ -75,6 +76,7 @@
       if (id === 'medicina') return renderMedicina();
       if (id === 'cargar') return renderCargar();
       if (id === 'ver') return renderVer();
+      if (id === 'borrar') return renderBorrar();
     }
 
     container.innerHTML = '';
@@ -93,6 +95,10 @@
       b.dataset.active = t.id === 'crear' ? '1' : '0';
       b.textContent = t.label;
       b.onclick = () => setActiveSub(t.id);
+      if (t.adminOnly) {
+        b.style.display = 'none';
+        api('/user/permissions').then(p => { if (p && p.is_admin) b.style.display = ''; }).catch(() => {});
+      }
       subTabs.appendChild(b);
       subTabBtns.push(b);
     });
@@ -978,6 +984,117 @@
       },
       { loadingText: 'Buscando...' }
     );
+  }
+
+  async function renderBorrar() {
+    const contentEl = document.getElementById('nc-examenes-content');
+    if (!contentEl) return;
+    contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
+    let cursos = [], aulas = [], examenes = [], esAdmin = false;
+    try {
+      const [cRes, auRes, exRes] = await Promise.all([api('/cursos'), api('/aulas'), api('/examenes')]);
+      cursos = Array.isArray(cRes) ? cRes : (cRes && cRes.items ? cRes.items : []);
+      aulas = Array.isArray(auRes) ? auRes : (auRes && auRes.items ? auRes.items : []);
+      examenes = (exRes && exRes.items) ? exRes.items : [];
+      esAdmin = !!(exRes && exRes.can_edit_notas);
+    } catch (_) {}
+    if (!esAdmin) {
+      contentEl.innerHTML = '<div class="nc-card"><p style="margin:0">Solo un administrador puede borrar exámenes.</p></div>';
+      return;
+    }
+    const hoy = new Date().toISOString().slice(0, 10);
+    const hace30 = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const fieldStyle = 'padding:8px;border:1px solid #ddd;border-radius:4px';
+    const th = 'padding:8px;border:1px solid #ddd;text-align:left';
+    const td = 'padding:8px;border:1px solid #ddd';
+
+    contentEl.innerHTML = `
+      <div class="nc-card">
+        <h4 style="margin:0 0 6px">Borrar exámenes</h4>
+        <p style="margin:0 0 12px;font-size:13px;color:#666">Borrar un examen elimina también todos sus puntajes y respuestas. No se puede deshacer.</p>
+        <div class="nc-row nc-row-wrap" style="gap:10px;margin-bottom:14px;align-items:flex-end">
+          <div class="nc-field">
+            <label>Grupo</label>
+            <select id="nc-ex-bor-grupo" style="${fieldStyle};min-width:170px">
+              <option value="">Todos</option>
+              ${(aulas || []).map(g => '<option value="' + g.id + '">' + escapeHtml(g.nombre || '') + '</option>').join('')}
+            </select>
+          </div>
+          <div class="nc-field">
+            <label>Curso</label>
+            <select id="nc-ex-bor-curso" style="${fieldStyle};min-width:170px">
+              <option value="">Todos</option>
+              ${(cursos || []).map(c => '<option value="' + c.id + '">' + escapeHtml(c.nombre || '') + '</option>').join('')}
+            </select>
+          </div>
+          <div class="nc-field">
+            <label>Exámen</label>
+            <select id="nc-ex-bor-examen" style="${fieldStyle};min-width:220px">
+              <option value="">Todos</option>
+              ${(examenes || []).map(e => '<option value="' + e.id + '">' + escapeHtml((e.nombre || '') + ' (' + (e.fecha || '') + ')') + '</option>').join('')}
+            </select>
+          </div>
+          <div class="nc-field"><label>Desde</label><input type="date" id="nc-ex-bor-desde" value="${hace30}" style="${fieldStyle}" /></div>
+          <div class="nc-field"><label>Hasta</label><input type="date" id="nc-ex-bor-hasta" value="${hoy}" style="${fieldStyle}" /></div>
+          <button type="button" class="nc-btn primary" id="nc-ex-bor-buscar">Buscar</button>
+        </div>
+        <div id="nc-ex-bor-table-wrap"><p style="opacity:.75;margin:0">Aplique filtros y presione Buscar.</p></div>
+      </div>`;
+
+    const buscarBtn = contentEl.querySelector('#nc-ex-bor-buscar');
+
+    async function buscar() {
+      const aula_id = contentEl.querySelector('#nc-ex-bor-grupo').value;
+      const curso_id = contentEl.querySelector('#nc-ex-bor-curso').value;
+      const examen_id = contentEl.querySelector('#nc-ex-bor-examen').value;
+      const fecha_desde = contentEl.querySelector('#nc-ex-bor-desde').value;
+      const fecha_hasta = contentEl.querySelector('#nc-ex-bor-hasta').value;
+      let q = 'con_grupos=1';
+      if (aula_id) q += '&aula_id=' + encodeURIComponent(aula_id);
+      if (curso_id) q += '&curso_id=' + encodeURIComponent(curso_id);
+      if (fecha_desde) q += '&fecha_desde=' + encodeURIComponent(fecha_desde);
+      if (fecha_hasta) q += '&fecha_hasta=' + encodeURIComponent(fecha_hasta);
+      const res = await api('/examenes?' + q);
+      let items = (res && res.items) ? res.items : [];
+      if (examen_id) items = items.filter(e => String(e.id) === String(examen_id));
+      const wrap = contentEl.querySelector('#nc-ex-bor-table-wrap');
+      if (!items.length) {
+        wrap.innerHTML = '<p style="opacity:.8">No hay exámenes con los filtros seleccionados.</p>';
+        return;
+      }
+      wrap.innerHTML = '<p style="margin:0 0 8px;font-size:13px;color:#666">' + items.length + ' examen(es)</p>'
+        + '<table class="nc-table" style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="background:#f5f5f5">'
+        + '<th style="' + th + '">Fecha</th><th style="' + th + '">Curso</th><th style="' + th + '">Grupo</th><th style="' + th + '">Examen</th><th style="' + th + ';width:1%"></th>'
+        + '</tr></thead><tbody>'
+        + items.map(e => '<tr>'
+          + '<td style="' + td + ';white-space:nowrap">' + escapeHtml(e.fecha || '') + '</td>'
+          + '<td style="' + td + '">' + escapeHtml(e.curso_nombre || '-') + '</td>'
+          + '<td style="' + td + '">' + escapeHtml(e.grupos_nombres || '-') + '</td>'
+          + '<td style="' + td + '">' + escapeHtml(e.nombre || '') + '</td>'
+          + '<td style="' + td + '"><button type="button" class="nc-btn nc-ex-bor-del" data-id="' + e.id + '" style="background:#dc2626;color:#fff;border-color:#dc2626;white-space:nowrap">Borrar</button></td>'
+          + '</tr>').join('')
+        + '</tbody></table>';
+      wrap.querySelectorAll('.nc-ex-bor-del').forEach(btn => {
+        const ex = items.find(e => String(e.id) === btn.getAttribute('data-id'));
+        btn.onclick = withButtonLock(btn, async () => {
+          const n = (ex && ex.n_alumnos) || 0;
+          const msg = '¿Borrar el examen "' + ((ex && ex.nombre) || '') + '" del ' + ((ex && ex.fecha) || '') + '?\n\n'
+            + 'Se borrarán también los puntajes y respuestas de ' + n + ' alumno(s). No se puede deshacer.';
+          if (!window.confirm(msg)) return;
+          try {
+            await api('/examenes/' + encodeURIComponent(btn.getAttribute('data-id')), { method: 'DELETE' });
+          } catch (err) {
+            window.alert('No se pudo borrar: ' + (err.message || err));
+            return;
+          }
+          const opt = contentEl.querySelector('#nc-ex-bor-examen option[value="' + btn.getAttribute('data-id') + '"]');
+          if (opt) opt.remove();
+          await buscar();
+        }, { loadingText: 'Borrando...' });
+      });
+    }
+
+    buscarBtn.onclick = withButtonLock(buscarBtn, buscar, { loadingText: 'Buscando...' });
   }
 
   window.NC_Examenes = { render };
