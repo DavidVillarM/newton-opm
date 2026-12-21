@@ -11,7 +11,7 @@
     asciende: 'Sube de plan',
     recupera: 'Recupera el plan',
     sin_datos: 'Sin datos todavía',
-    sin_plan: 'Sin plan',
+    sin_plan: 'Plan Estándar',
   };
 
   function cfg() {
@@ -145,7 +145,7 @@
     if (codigo === 'pdp_plus' || codigo === 'pdp_a' || codigo === 'pdp_b') {
       return '<span class="nf-sello ' + esc(codigo) + '"><b>' + esc(etiqueta) + '</b></span>';
     }
-    return '<span class="nf-badge ' + esc(codigo || 'sin_plan') + '">' + esc(etiqueta || 'Sin plan') + '</span>';
+    return '<span class="nf-badge ' + esc(codigo || 'estandar') + '">' + esc(etiqueta || 'Plan Estándar') + '</span>';
   }
 
   function hero(data) {
@@ -159,7 +159,7 @@
     const plan = data.plan;
     const badge = plan
       ? selloPlan(plan.codigo, plan.etiqueta)
-      : '<span class="nf-badge sin_plan">Sin plan</span>';
+      : '<span class="nf-badge estandar">Plan Estándar</span>';
     const nuevo = plan && plan.alumno_nuevo ? '<span class="nf-badge sin_datos">Plan condicionado a los ciclos 1 y 2</span>' : '';
     const donde = [a.carrera].concat(a.cursos || [], a.grupos || []).filter(Boolean);
     if (a.subgrupo) donde.push('Subgrupo ' + a.subgrupo);
@@ -295,11 +295,16 @@
     const inf = data.informe_pendiente;
     const box = document.createElement('div');
     box.className = 'nf-informe';
+    const revisionAbierta = inf.revision_abierta !== false;
     const ver = inf.estudiante_obs
       ? (data.propia
         ? 'Enviaste una solicitud de cambio. Administración todavía tiene que confirmar.'
         : 'El estudiante pidió un cambio.')
-      : (data.propia ? 'Si ves un error en los datos, podés pedir un cambio.' : '');
+      : (data.propia
+        ? (revisionAbierta
+          ? 'Si ves un error en los datos, podés pedir un cambio hasta el día anterior al envío.'
+          : 'El periodo de revisión ya cerró.')
+        : '');
     box.appendChild(banner(claseBanner(inf.efecto), 'Informe del corte', inf.texto || ''));
     if (ver || inf.estudiante_obs) {
       const note = document.createElement('p');
@@ -307,7 +312,7 @@
       note.textContent = ver + (inf.estudiante_obs ? ' ' + inf.estudiante_obs : '');
       box.appendChild(note);
     }
-    if (data.propia && inf.estado !== 'confirmado' && onReload) {
+    if (data.propia && inf.estado !== 'confirmado' && inf.revision_abierta !== false && onReload) {
       const actions = document.createElement('div');
       actions.className = 'nf-actions';
       const no = document.createElement('button');
