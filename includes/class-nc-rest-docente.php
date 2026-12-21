@@ -11,7 +11,7 @@ if (!defined('ABSPATH')) exit;
  * Rutas:
  *   GET /docente/examenes                       exámenes publicados con al menos una de mis materias
  *   GET /docente/examenes/(?P<id>\d+)?materia_id=N
- *        alumnos (puntaje y puesto en esa materia), resumen, por aula, análisis de preguntas, temas
+ *        alumnos (puntaje, puesto y respuesta marcada en cada pregunta de la materia), resumen, por aula, análisis de preguntas, temas
  *
  * Además cierra el acceso de no administradores a los datos crudos de exámenes publicados desde
  * nw-sys en las rutas generales de /examenes (ver filtro_rutas_generales).
@@ -164,8 +164,17 @@ class NC_Rest_Docente {
       $examen_id, $materia_id
     ), ARRAY_A) ?: [];
     $conteo = [];
+    $marcas = [];
     if ($items) {
       $ids = implode(',', array_map(static function ($i) { return (int) $i['id']; }, $items));
+      // Respuesta marcada por cada alumno en cada pregunta de la materia (para la lista por pregunta)
+      foreach ((array) $wpdb->get_results(
+        "SELECT alumno_id, item_id, respuesta_alumno AS r, es_correcta AS ok
+         FROM " . self::t('examen_respuestas') . " WHERE examen_id=" . (int) $examen_id . " AND item_id IN ($ids)",
+        ARRAY_A
+      ) as $r) {
+        $marcas[(int) $r['alumno_id']][(int) $r['item_id']] = [$r['r'], (int) $r['ok']];
+      }
       foreach ((array) $wpdb->get_results(
         "SELECT item_id, COALESCE(respuesta_alumno, '-') AS r, COUNT(*) AS c
          FROM " . self::t('examen_respuestas') . " WHERE examen_id=" . (int) $examen_id . " AND item_id IN ($ids)
@@ -175,6 +184,7 @@ class NC_Rest_Docente {
         $conteo[(int) $r['item_id']][$r['r']] = (int) $r['c'];
       }
     }
+    $item_ids = array_map(static function ($i) { return (int) $i['id']; }, $items);
     $temas = [];
     foreach ($items as &$it) {
       $c = $conteo[(int) $it['id']] ?? [];
@@ -191,6 +201,27 @@ class NC_Rest_Docente {
       if ($it['tema'] && $it['aciertos'] !== null) $temas[$it['tema']][] = $it['aciertos'];
     }
     unset($it);
+    // Por alumno, alineado con $items: respuestas = letra marcada (A-H), '-' en blanco, '*' más de una marca;
+    // correctas = '1' si la pregunta cuenta como acierto (las anuladas cuentan para todos), '0' si no.
+    foreach ($alumnos as &$a) {
+      $m = $marcas[$a['alumno_id']] ?? [];
+      $resp = ''; $ok = ''; $aciertos = 0; $blancos = 0;
+      foreach ($item_ids as $iid) {
+        $x = $m[$iid] ?? [null, 0];
+        $c = ($x[0] === null || $x[0] === '') ? '-' : strtoupper(substr((string) $x[0], 0, 1));
+        $resp .= $c;
+        $ok .= $x[1] ? '1' : '0';
+        if ($x[1]) $aciertos++;
+        elseif ($c === '-') $blancos++;
+      }
+      $a['respuestas'] = $resp;
+      $a['correctas'] = $ok;
+      $a['aciertos'] = $aciertos;
+      $a['errores'] = count($item_ids) - $aciertos - $blancos;
+      $a['blancos'] = $blancos;
+    }
+    unset($a);
+
     $temas_out = [];
     foreach ($temas as $tema => $v) $temas_out[] = ['tema' => $tema, 'preguntas' => count($v), 'aciertos' => round(array_sum($v) / count($v), 3)];
     usort($temas_out, static function ($a, $b) { return $a['aciertos'] <=> $b['aciertos']; });
