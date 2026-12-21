@@ -1944,28 +1944,79 @@ class NC_Pdp {
     return ['ok' => true, 'mensaje' => 'Enviamos tu solicitud de cambio.', 'reporte' => $nuevo ? self::reporte_publico($nuevo) : null];
   }
 
-  /** @return array{ok:bool,mensaje:string} */
-  public static function solicitar_cambio_puntaje(int $user_id, string $examen, string $fecha, string $materia, string $detalle): array {
+  /** Opciones de respuesta que un alumno puede indicar al pedir un cambio (hoja de respuestas A-D). */
+  const OPCIONES_RESPUESTA = ['A', 'B', 'C', 'D'];
+
+  /**
+   * Pedido de cambio de clave, pregunta por pregunta, sobre un examen del alumno.
+   * Cada pedido: ['n' => número de pregunta en el examen del alumno, 'tipo' => 'otra'|'ninguna'|'varias', 'opciones' => ['B', ...]].
+   *  - otra: la respuesta correcta es otra opción (exactamente una, distinta de la clave).
+   *  - ninguna: ninguna opción es correcta; pide anular la pregunta.
+   *  - varias: hay más de una opción correcta (dos o más); pide anular la pregunta.
+   * Se valida contra las preguntas publicadas del examen del alumno y queda como alerta de tipo 'cambio' para administración.
+   * @return array{ok:bool,mensaje:string}
+   */
+  public static function solicitar_cambio_puntaje(int $user_id, int $examen_id, array $pedidos): array {
     $alumno_id = self::alumno_id_de_usuario($user_id);
     if ($alumno_id <= 0) return ['ok' => false, 'mensaje' => 'Tu cuenta todavía no está vinculada.'];
-    $detalle = trim($detalle);
-    if ($detalle === '') return ['ok' => false, 'mensaje' => 'Escribí qué cambio pedís.'];
-    $examen = trim($examen);
-    $materia = trim($materia);
-    $partes = ['Solicitud de cambio de puntaje'];
-    if ($examen !== '') $partes[] = $examen;
-    if ($fecha !== '') $partes[] = $fecha;
-    if ($materia !== '') $partes[] = $materia;
-    $partes[] = $detalle;
+    if ($examen_id <= 0) return ['ok' => false, 'mensaje' => 'Elegí un examen.'];
+    if (!$pedidos) return ['ok' => false, 'mensaje' => 'Elegí al menos una pregunta.'];
+    $preguntas = self::preguntas_alumno($alumno_id, [$examen_id])[$examen_id] ?? [];
+    if (!$preguntas) return ['ok' => false, 'mensaje' => 'Este examen no tiene respuestas por pregunta cargadas.'];
+    $por_n = [];
+    foreach ($preguntas as $q) $por_n[$q['n']] = $q;
+
+    $lineas = [];
+    $vistas = [];
+    foreach ($pedidos as $p) {
+      if (!is_array($p)) return ['ok' => false, 'mensaje' => 'Pedido inválido.'];
+      $n = (int) ($p['n'] ?? 0);
+      $q = $por_n[$n] ?? null;
+      if (!$q) return ['ok' => false, 'mensaje' => "La pregunta $n no está en tu examen."];
+      if (isset($vistas[$n])) return ['ok' => false, 'mensaje' => "La pregunta $n está repetida."];
+      $vistas[$n] = true;
+      if ($q['anulado']) return ['ok' => false, 'mensaje' => "La pregunta $n ya está anulada."];
+      $ops = [];
+      foreach ((array) ($p['opciones'] ?? []) as $o) {
+        $o = strtoupper(trim((string) $o));
+        if (in_array($o, self::OPCIONES_RESPUESTA, true) && !in_array($o, $ops, true)) $ops[] = $o;
+      }
+      sort($ops);
+      $tipo = (string) ($p['tipo'] ?? '');
+      $cab = 'Pregunta ' . $n . ($q['materia'] !== '' ? ' (' . $q['materia'] . ')' : '') . ', clave ' . $q['clave'] . ': ';
+      if ($tipo === 'otra') {
+        if (count($ops) !== 1) return ['ok' => false, 'mensaje' => "Pregunta $n: elegí cuál es la respuesta correcta."];
+        if ($ops[0] === $q['clave']) return ['ok' => false, 'mensaje' => "Pregunta $n: " . $ops[0] . ' ya es la respuesta correcta.'];
+        $lineas[] = $cab . 'la correcta es ' . $ops[0];
+      } elseif ($tipo === 'ninguna') {
+        $lineas[] = $cab . 'ninguna opción es correcta, anular';
+      } elseif ($tipo === 'varias') {
+        if (count($ops) < 2) return ['ok' => false, 'mensaje' => "Pregunta $n: marcá al menos dos respuestas correctas."];
+        $lineas[] = $cab . 'son correctas ' . implode(', ', $ops) . ', anular';
+      } else {
+        return ['ok' => false, 'mensaje' => "Pregunta $n: elegí qué cambio pedís."];
+      }
+    }
+
     global $wpdb;
+    $ex = $wpdb->get_row($wpdb->prepare(
+      "SELECT nombre, fecha FROM {$wpdb->prefix}conducta_examenes WHERE id=%d",
+      $examen_id
+    ), ARRAY_A);
+    $partes = ['Solicitud de cambio de respuestas'];
+    if ($ex) {
+      $partes[] = (string) $ex['nombre'];
+      $partes[] = (string) $ex['fecha'];
+    }
     $wpdb->insert(NC_Pdp_DB::t('alertas'), [
       'alumno_id' => $alumno_id,
       'tipo' => 'cambio',
-      'mensaje' => implode(' · ', $partes),
+      'mensaje' => implode(' · ', $partes) . ' · ' . implode(' · ', $lineas),
       'leida' => 0,
       'created_at' => self::ahora(),
     ]);
-    return ['ok' => true, 'mensaje' => 'Enviamos tu solicitud de cambio. Administración la va a revisar.'];
+    $cant = count($lineas);
+    return ['ok' => true, 'mensaje' => 'Enviamos tu solicitud de cambio (' . $cant . ($cant === 1 ? ' pregunta' : ' preguntas') . '). Administración la va a revisar.'];
   }
 
   /** @return array{ok:bool,mensaje:string} */

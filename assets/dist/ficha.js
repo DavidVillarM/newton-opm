@@ -515,43 +515,141 @@
       panelPreg.querySelector('[data-cerrar]').onclick = function () { panelPreg.hidden = true; panelPreg.innerHTML = ''; };
       panelPreg.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
+    // Solicitar cambio, pregunta por pregunta: el alumno elige las preguntas (en el orden y con la materia
+    // de su propio examen) y para cada una indica qué cambio pide.
+    const OPCIONES = ['A', 'B', 'C', 'D'];
+    const TIPOS = [
+      ['otra', 'La respuesta correcta es otra'],
+      ['ninguna', 'Ninguna respuesta es correcta: anular la pregunta'],
+      ['varias', 'Hay más de una respuesta correcta: anular la pregunta'],
+    ];
     function abrirCambio(g) {
-      const mats = g.lineas.map(function (l) {
-        return '<option value="' + esc(l.materia) + '">' + esc(l.materia) + '</option>';
+      const lista = preguntas[g.examen_id] || [];
+      const porN = {};
+      const orden = [];
+      const porMat = {};
+      lista.forEach(function (q) {
+        porN[q.n] = q;
+        if (!porMat[q.materia]) { porMat[q.materia] = []; orden.push(q.materia); }
+        porMat[q.materia].push(q);
+      });
+      orden.sort(function (a, b) { return porMat[a][0].n - porMat[b][0].n; });
+      const elegidas = [];
+      const pedidos = {};
+      const bloques = orden.map(function (m) {
+        const celdas = porMat[m].map(function (q) {
+          const tit = q.anulado ? 'Pregunta ' + q.n + ': ya está anulada' : 'Pregunta ' + q.n + ': marcaste ' + (q.marcada === '-' ? 'nada' : q.marcada) + ' · correcta ' + q.clave;
+          return '<button type="button" class="nf-sel-q" data-n="' + q.n + '" aria-pressed="false" title="' + esc(tit) + '"' + (q.anulado ? ' disabled' : '') + '>' + q.n + '</button>';
+        }).join('');
+        return '<div class="nf-q-bloque"><div class="nf-q-h"><strong>' + esc(m || 'Sin materia') + '</strong></div><div class="nf-q-grid">' + celdas + '</div></div>';
       }).join('');
       panel.hidden = false;
       panel.innerHTML = '<form class="nf-cambio-form">'
-        + '<strong>Solicitar cambio</strong>'
-        + '<p class="nf-note">' + esc(g.examen) + ' · ' + fecha(g.fecha) + '</p>'
-        + '<label>Materia</label><select name="materia"><option value="">Todo el examen</option>' + mats + '</select>'
-        + '<label>Qué hay que cambiar</label><textarea name="detalle" rows="3" required></textarea>'
-        + '<div class="nf-actions"><button class="nf-btn" type="submit">Enviar solicitud</button>'
+        + '<div class="nf-q-top"><div><strong>Solicitar cambio</strong>'
+        + '<p class="nf-note">' + esc(g.examen) + ' · ' + fecha(g.fecha) + '</p></div>'
         + '<button class="nf-btn secondary" type="button" data-cerrar="1">Cancelar</button></div>'
+        + '<p class="nf-q-ley">Tocá las preguntas en las que creés que la respuesta correcta está mal y, para cada una, elegí qué cambio pedís.</p>'
+        + bloques
+        + '<div class="nf-pedidos"></div>'
+        + '<div class="nf-actions"><button class="nf-btn" type="submit" disabled>Enviar solicitud</button></div>'
         + '<p class="nf-error"></p></form>';
       const form = panel.querySelector('form');
-      form.querySelector('[data-cerrar]').onclick = function () { panel.hidden = true; panel.innerHTML = ''; };
+      const host = form.querySelector('.nf-pedidos');
+      const enviar = form.querySelector('[type="submit"]');
+      const err = form.querySelector('.nf-error');
+      function cerrar() { panel.hidden = true; panel.innerHTML = ''; }
+      form.querySelector('[data-cerrar]').onclick = cerrar;
+      function letras(n, tipo) {
+        const q = porN[n];
+        const p = pedidos[n];
+        const multi = tipo === 'varias';
+        return OPCIONES.map(function (o) {
+          const off = tipo === 'otra' && o === q.clave;
+          const on = p.opciones.indexOf(o) >= 0;
+          return '<label class="nf-op' + (off ? ' off' : '') + '"><input type="' + (multi ? 'checkbox' : 'radio') + '" name="op-' + n + '" value="' + o + '"'
+            + (on ? ' checked' : '') + (off ? ' disabled' : '') + '><span>' + o + '</span></label>';
+        }).join('');
+      }
+      function pintar() {
+        enviar.disabled = !elegidas.length;
+        host.innerHTML = elegidas.map(function (n) {
+          const q = porN[n];
+          const p = pedidos[n];
+          const tipos = TIPOS.map(function (t) {
+            return '<option value="' + t[0] + '"' + (p.tipo === t[0] ? ' selected' : '') + '>' + esc(t[1]) + '</option>';
+          }).join('');
+          let ops = '';
+          if (p.tipo === 'otra') ops = '<span class="nf-pedido-l">¿Cuál es la correcta?</span><div class="nf-ops">' + letras(n, 'otra') + '</div>';
+          if (p.tipo === 'varias') ops = '<span class="nf-pedido-l">Marcá todas las correctas (dos o más)</span><div class="nf-ops">' + letras(n, 'varias') + '</div>';
+          return '<div class="nf-pedido" data-n="' + n + '">'
+            + '<div class="nf-pedido-h"><strong>Pregunta ' + n + '</strong><span>' + esc(q.materia) + ' · marcaste ' + (q.marcada === '-' ? 'nada' : esc(q.marcada)) + ' · correcta ' + esc(q.clave) + '</span>'
+            + '<button type="button" class="nf-pedido-x" data-quitar="' + n + '" aria-label="Quitar pregunta ' + n + '">×</button></div>'
+            + '<select data-tipo="' + n + '" aria-label="Qué cambio pedís en la pregunta ' + n + '"><option value="">Elegí qué cambio pedís…</option>' + tipos + '</select>'
+            + ops + '</div>';
+        }).join('');
+      }
+      function alternar(n) {
+        const i = elegidas.indexOf(n);
+        if (i >= 0) { elegidas.splice(i, 1); delete pedidos[n]; }
+        else { elegidas.push(n); elegidas.sort(function (a, b) { return a - b; }); pedidos[n] = { tipo: '', opciones: [] }; }
+        const b = form.querySelector('.nf-sel-q[data-n="' + n + '"]');
+        if (b) b.setAttribute('aria-pressed', i >= 0 ? 'false' : 'true');
+        err.textContent = '';
+        pintar();
+      }
+      form.addEventListener('click', function (ev) {
+        const sel = ev.target.closest('.nf-sel-q');
+        if (sel) { alternar(Number(sel.dataset.n)); return; }
+        const x = ev.target.closest('[data-quitar]');
+        if (x) alternar(Number(x.dataset.quitar));
+      });
+      form.addEventListener('change', function (ev) {
+        const t = ev.target;
+        err.textContent = '';
+        if (t.dataset.tipo) {
+          const n = Number(t.dataset.tipo);
+          pedidos[n] = { tipo: t.value, opciones: [] };
+          pintar();
+          const sel = host.querySelector('[data-tipo="' + n + '"]');
+          if (sel) sel.focus();
+          return;
+        }
+        if (t.name && t.name.indexOf('op-') === 0) {
+          const n = Number(t.name.slice(3));
+          pedidos[n].opciones = Array.prototype.map.call(form.querySelectorAll('input[name="op-' + n + '"]:checked'), function (c) { return c.value; });
+        }
+      });
+      function problema() {
+        for (let i = 0; i < elegidas.length; i++) {
+          const n = elegidas[i];
+          const p = pedidos[n];
+          if (!p.tipo) return 'Pregunta ' + n + ': elegí qué cambio pedís.';
+          if (p.tipo === 'otra' && p.opciones.length !== 1) return 'Pregunta ' + n + ': elegí cuál es la respuesta correcta.';
+          if (p.tipo === 'varias' && p.opciones.length < 2) return 'Pregunta ' + n + ': marcá al menos dos respuestas correctas.';
+        }
+        return elegidas.length ? '' : 'Elegí al menos una pregunta.';
+      }
       form.onsubmit = function (ev) {
         ev.preventDefault();
-        const btn = form.querySelector('[type="submit"]');
-        const err = form.querySelector('.nf-error');
-        err.textContent = '';
-        btn.disabled = true;
+        err.textContent = problema();
+        if (err.textContent) return;
+        enviar.disabled = true;
         api('/pdp/ficha/cambio', {
           method: 'POST',
           body: JSON.stringify({
-            examen: g.examen,
-            fecha: g.fecha,
-            materia: form.materia.value,
-            detalle: form.detalle.value,
+            examen_id: g.examen_id,
+            preguntas: elegidas.map(function (n) {
+              return { n: n, tipo: pedidos[n].tipo, opciones: pedidos[n].tipo === 'ninguna' ? [] : pedidos[n].opciones };
+            }),
           }),
         }).then(function (res) {
           panel.innerHTML = '<p class="nf-note">' + esc(res.mensaje || 'Enviamos tu solicitud de cambio.') + '</p>';
         }).catch(function (e) {
           err.textContent = e.message;
-          btn.disabled = false;
+          enviar.disabled = false;
         });
       };
-      panel.scrollIntoView({ block: 'nearest' });
+      panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
     function draw() {
       const mat = wrap.querySelector('#nf-mat').value;
@@ -582,7 +680,7 @@
         const bajo = tot.max ? 'de ' + fmtNum(tot.max) + ' puntos' : (tot.pts !== null ? 'puntos' : 'promedio');
         const porc = tot.porcentaje !== null && tot.pts !== null ? '<span class="nf-exam-pct">' + pct(tot.porcentaje) + '</span>' : '';
         const verResp = (preguntas[g.examen_id] || []).length ? '<button type="button" class="nf-exam-cambio nf-exam-resp" data-resp="' + i + '">Ver respuestas por pregunta</button>' : '';
-        const pedir = verResp + (puedePedir ? '<button type="button" class="nf-exam-cambio" data-i="' + i + '">Solicitar cambio</button>' : '');
+        const pedir = verResp + (puedePedir && (preguntas[g.examen_id] || []).length ? '<button type="button" class="nf-exam-cambio" data-i="' + i + '">Solicitar cambio</button>' : '');
         if (modo === 'lista') {
           const lineas = g.lineas.map(function (l) {
             const txt = l.porcentaje === null ? (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '')) : (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '') + ' · ' + pct(l.porcentaje));

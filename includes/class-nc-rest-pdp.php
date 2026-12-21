@@ -204,10 +204,8 @@ class NC_Rest_Pdp {
     $p = self::params($req);
     $res = NC_Pdp::solicitar_cambio_puntaje(
       get_current_user_id(),
-      sanitize_text_field((string) ($p['examen'] ?? '')),
-      sanitize_text_field((string) ($p['fecha'] ?? '')),
-      sanitize_text_field((string) ($p['materia'] ?? '')),
-      sanitize_textarea_field((string) ($p['detalle'] ?? ''))
+      (int) ($p['examen_id'] ?? 0),
+      is_array($p['preguntas'] ?? null) ? array_slice($p['preguntas'], 0, 200) : []
     );
     if (empty($res['ok'])) return self::fail($res);
     return self::ok($res);
