@@ -475,9 +475,46 @@
       + '<button type="button" data-vista="lista" aria-pressed="' + (vista === 'lista' ? 'true' : 'false') + '">Lista</button>'
       + '</div></div>'
       + '<div id="nf-exams"></div>'
-      + '<div class="nf-cambio" id="nf-cambio" hidden></div>';
+      + '<div class="nf-cambio" id="nf-cambio" hidden></div>'
+      + '<div class="nf-cambio nf-preg" id="nf-preg" hidden></div>';
     const host = wrap.querySelector('#nf-exams');
     const panel = wrap.querySelector('#nf-cambio');
+    const panelPreg = wrap.querySelector('#nf-preg');
+    const preguntas = data.preguntas || {};
+    // Respuesta marcada en cada pregunta, con los colores de "Resultados de mi materia":
+    // verde correcta, rojo incorrecta, gris en blanco o anulada.
+    function abrirPreguntas(g, soloMateria) {
+      const lista = (preguntas[g.examen_id] || []).filter(function (q) { return !soloMateria || q.materia === soloMateria; });
+      const orden = [];
+      const por = {};
+      lista.forEach(function (q) {
+        if (!por[q.materia]) { por[q.materia] = []; orden.push(q.materia); }
+        por[q.materia].push(q);
+      });
+      const bloques = orden.map(function (m) {
+        const qs = por[m];
+        const ok = qs.filter(function (q) { return q.ok; }).length;
+        const celdas = qs.map(function (q) {
+          const estado = q.anulado ? 'gris' : (q.ok ? 'ok' : (q.marcada === '-' ? 'gris' : 'mal'));
+          const titulo = 'Pregunta ' + q.n + ': marcaste ' + (q.marcada === '-' ? 'nada' : (q.marcada === '*' ? 'más de una opción' : q.marcada))
+            + (q.anulado ? ' · anulada (cuenta para todos)' : ' · correcta ' + q.clave);
+          return '<div class="nf-q" title="' + esc(titulo) + '"><span class="nf-q-n">' + q.n + '</span>'
+            + '<b class="nf-q-m ' + estado + '">' + (q.marcada === '-' ? '–' : esc(q.marcada)) + '</b>'
+            + '<span class="nf-q-c">' + (q.anulado ? '—' : esc(q.clave)) + '</span></div>';
+        }).join('');
+        return '<div class="nf-q-bloque"><div class="nf-q-h"><strong>' + esc(m) + '</strong><span>' + ok + ' / ' + qs.length + ' correctas</span></div>'
+          + '<div class="nf-q-grid">' + celdas + '</div></div>';
+      }).join('');
+      panelPreg.hidden = false;
+      panelPreg.innerHTML = '<div class="nf-q-top"><div><strong>Respuestas por pregunta</strong>'
+        + '<p class="nf-note">' + esc(g.examen) + ' · ' + fecha(g.fecha) + '</p></div>'
+        + '<button class="nf-btn secondary" type="button" data-cerrar="1">Cerrar</button></div>'
+        + '<p class="nf-q-ley">Arriba el número de pregunta, al medio lo que marcaste y abajo la respuesta correcta. '
+        + '<span class="nf-q-m ok">correcta</span> <span class="nf-q-m mal">incorrecta</span> <span class="nf-q-m gris">– en blanco / anulada</span> · * = marcaste más de una</p>'
+        + (bloques || '<p class="nf-note">No hay respuestas cargadas para este examen.</p>');
+      panelPreg.querySelector('[data-cerrar]').onclick = function () { panelPreg.hidden = true; panelPreg.innerHTML = ''; };
+      panelPreg.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
     function abrirCambio(g) {
       const mats = g.lineas.map(function (l) {
         return '<option value="' + esc(l.materia) + '">' + esc(l.materia) + '</option>';
@@ -529,7 +566,7 @@
       filtered.forEach(function (r) {
         const k = r.fecha + '|' + r.examen_id;
         if (!index[k]) {
-          index[k] = { fecha: r.fecha, examen: r.examen, clase: r.clase, lineas: [] };
+          index[k] = { examen_id: r.examen_id, fecha: r.fecha, examen: r.examen, clase: r.clase, lineas: [] };
           groups.push(index[k]);
         }
         index[k].lineas.push(r);
@@ -544,7 +581,8 @@
         const grande = tot.pts !== null ? fmtNum(tot.pts) : (tot.porcentaje !== null ? pct(tot.porcentaje) : '—');
         const bajo = tot.max ? 'de ' + fmtNum(tot.max) + ' puntos' : (tot.pts !== null ? 'puntos' : 'promedio');
         const porc = tot.porcentaje !== null && tot.pts !== null ? '<span class="nf-exam-pct">' + pct(tot.porcentaje) + '</span>' : '';
-        const pedir = puedePedir ? '<button type="button" class="nf-exam-cambio" data-i="' + i + '">Solicitar cambio</button>' : '';
+        const verResp = (preguntas[g.examen_id] || []).length ? '<button type="button" class="nf-exam-cambio nf-exam-resp" data-resp="' + i + '">Ver respuestas por pregunta</button>' : '';
+        const pedir = verResp + (puedePedir ? '<button type="button" class="nf-exam-cambio" data-i="' + i + '">Solicitar cambio</button>' : '');
         if (modo === 'lista') {
           const lineas = g.lineas.map(function (l) {
             const txt = l.porcentaje === null ? (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '')) : (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '') + ' · ' + pct(l.porcentaje));
@@ -590,7 +628,8 @@
         if (pedir) {
           ev.preventDefault();
           ev.stopPropagation();
-          abrirCambio(groups[Number(pedir.dataset.i)]);
+          if (pedir.dataset.resp !== undefined) abrirPreguntas(groups[Number(pedir.dataset.resp)], mat);
+          else abrirCambio(groups[Number(pedir.dataset.i)]);
         }
       });
       if (modo === 'lista') {
