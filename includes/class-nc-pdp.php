@@ -2556,9 +2556,51 @@ class NC_Pdp {
       'informe_pendiente' => $pendiente,
       'cortes' => self::linea_de_cortes($alumno_id, $informes),
       'puntajes' => $academico['puntajes'],
+      'preguntas' => self::preguntas_alumno($alumno_id, array_column($academico['puntajes'], 'examen_id')),
       'asistencias' => $academico['asistencias'],
       'materias' => $academico['materias'],
     ];
+  }
+
+  /**
+   * Respuesta del alumno en cada pregunta de sus exámenes (los que nw-sys publica con respuestas).
+   * Devuelve [examen_id => [[n, materia, clave, anulado, marcada, ok], ...]] en el orden de las preguntas.
+   * marcada: letra A-H, '-' en blanco, '*' más de una marca. ok: 1 si cuenta como acierto (las anuladas cuentan).
+   * Los exámenes de nw-sys despublicados no se muestran.
+   */
+  private static function preguntas_alumno(int $alumno_id, array $examen_ids): array {
+    global $wpdb;
+    $ids = array_values(array_unique(array_filter(array_map('intval', $examen_ids))));
+    if (!$ids) return [];
+    $t_er = $wpdb->prefix . 'conducta_examen_respuestas';
+    $t_ei = $wpdb->prefix . 'conducta_examen_items';
+    $t_ex = $wpdb->prefix . 'conducta_examenes';
+    $t_mat = $wpdb->prefix . 'conducta_materias';
+    $publicado = self::columna_existe($t_ex, 'origen') ? ' AND (e.origen IS NULL OR e.publicado_at IS NOT NULL)' : '';
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT r.examen_id, i.orden_canonico AS n, m.nombre AS materia, i.respuesta_correcta AS clave, i.anulado,
+              r.respuesta_alumno AS marcada, r.es_correcta AS ok
+       FROM $t_er r
+       INNER JOIN $t_ei i ON i.id=r.item_id
+       INNER JOIN $t_ex e ON e.id=r.examen_id AND e.activo=1$publicado
+       LEFT JOIN $t_mat m ON m.id=i.materia_id
+       WHERE r.alumno_id=%d AND r.examen_id IN (" . implode(',', $ids) . ")
+       ORDER BY r.examen_id, i.orden_canonico",
+      $alumno_id
+    ), ARRAY_A) ?: [];
+    $out = [];
+    foreach ($rows as $r) {
+      $c = (string) ($r['marcada'] ?? '');
+      $out[(int) $r['examen_id']][] = [
+        'n' => (int) $r['n'],
+        'materia' => $r['materia'] ?: '',
+        'clave' => (int) $r['anulado'] === 1 ? '' : strtoupper((string) $r['clave']),
+        'anulado' => (int) $r['anulado'] === 1,
+        'marcada' => $c === '' ? '-' : strtoupper(substr($c, 0, 1)),
+        'ok' => (int) $r['ok'] === 1,
+      ];
+    }
+    return $out;
   }
 
   private static function cabecera(int $alumno_id): ?array {
