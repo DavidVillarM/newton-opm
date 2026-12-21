@@ -343,7 +343,8 @@ class NC_Rest_Examenes {
       [
         'methods'             => WP_REST_Server::DELETABLE,
         'callback'            => [__CLASS__, 'delete_examen'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        /* Borrar un examen elimina todos sus puntajes: solo administradores. */
+        'permission_callback' => [__CLASS__, 'can_edit_notas'],
       ],
     ]);
     register_rest_route($ns, '/examenes/(?P<id>\d+)/materias', [
@@ -473,6 +474,17 @@ class NC_Rest_Examenes {
     if ($fecha_desde !== '') { $where .= ' AND e.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND e.fecha<=%s'; $params[] = $fecha_hasta; }
     if ($tipo !== '' && in_array($tipo, ['medicina', 'ingenieria'], true)) { $where .= ' AND e.tipo=%s'; $params[] = $tipo; }
+    $t_ea = $wpdb->prefix . 'conducta_examen_aulas';
+    $t_ep = $wpdb->prefix . 'conducta_examen_puntajes';
+    $t_al = $wpdb->prefix . 'conducta_alumnos';
+    $aula_id = self::int_or_null($req->get_param('aula_id'));
+    if ($aula_id) {
+      /* Examen asignado al grupo, o con puntajes de alumnos de ese grupo (igual que Ver puntajes). */
+      $where .= " AND (EXISTS (SELECT 1 FROM $t_ea ea WHERE ea.examen_id=e.id AND ea.aula_id=%d)
+                   OR EXISTS (SELECT 1 FROM $t_ep p INNER JOIN $t_al al ON al.id=p.alumno_id WHERE p.examen_id=e.id AND al.aula_id=%d))";
+      $params[] = $aula_id;
+      $params[] = $aula_id;
+    }
     $sql = "SELECT e.id, e.nombre, e.tipo, e.curso_id, e.fecha, e.creado_por, e.created_at,
                    c.nombre AS curso_nombre
             FROM $t_ex e
@@ -480,8 +492,12 @@ class NC_Rest_Examenes {
             WHERE $where
             ORDER BY e.fecha DESC, e.created_at DESC";
     $rows = $params ? $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A) : $wpdb->get_results($sql, ARRAY_A);
+    $rows = $rows ?: [];
+    if ((int) $req->get_param('con_grupos') === 1 && $rows) {
+      $rows = self::_add_grupos_y_alumnos($rows);
+    }
     return self::ok([
-      'items' => $rows ?: [],
+      'items' => $rows,
       'can_edit_notas' => self::can_edit_notas(),
     ]);
   }
@@ -563,6 +579,44 @@ class NC_Rest_Examenes {
       $examen_id
     ), ARRAY_A);
     return $rows ?: [];
+  }
+
+  /**
+   * Para la lista de Borrar exámenes: nombres de los grupos de cada examen y cuántos alumnos tienen puntaje.
+   * Grupos = los asignados al examen; si no tiene, los grupos de los alumnos con puntaje.
+   */
+  private static function _add_grupos_y_alumnos(array $rows): array {
+    global $wpdb;
+    $t_ea = $wpdb->prefix . 'conducta_examen_aulas';
+    $t_ep = $wpdb->prefix . 'conducta_examen_puntajes';
+    $t_al = $wpdb->prefix . 'conducta_alumnos';
+    $t_g = NC_DB::table_grupos();
+    $ids = array_values(array_unique(array_map(static function ($r) { return (int) $r['id']; }, $rows)));
+    $in = implode(',', array_fill(0, count($ids), '%d'));
+    $asignados = $wpdb->get_results($wpdb->prepare(
+      "SELECT ea.examen_id, g.nombre FROM $t_ea ea INNER JOIN $t_g g ON g.id=ea.aula_id
+       WHERE ea.examen_id IN ($in) ORDER BY g.nombre", $ids), ARRAY_A) ?: [];
+    $con_puntaje = $wpdb->get_results($wpdb->prepare(
+      "SELECT p.examen_id, g.nombre, COUNT(DISTINCT p.alumno_id) AS n
+       FROM $t_ep p INNER JOIN $t_al al ON al.id=p.alumno_id LEFT JOIN $t_g g ON g.id=al.aula_id
+       WHERE p.examen_id IN ($in) GROUP BY p.examen_id, g.nombre ORDER BY g.nombre", $ids), ARRAY_A) ?: [];
+    $g_asig = [];
+    $g_punt = [];
+    $n_alum = [];
+    foreach ($asignados as $a) $g_asig[(int) $a['examen_id']][] = (string) $a['nombre'];
+    foreach ($con_puntaje as $p) {
+      $eid = (int) $p['examen_id'];
+      if ((string) $p['nombre'] !== '') $g_punt[$eid][] = (string) $p['nombre'];
+      $n_alum[$eid] = ($n_alum[$eid] ?? 0) + (int) $p['n'];
+    }
+    foreach ($rows as &$r) {
+      $eid = (int) $r['id'];
+      $nombres = $g_asig[$eid] ?? ($g_punt[$eid] ?? []);
+      $r['grupos_nombres'] = implode(', ', array_values(array_unique($nombres)));
+      $r['n_alumnos'] = $n_alum[$eid] ?? 0;
+    }
+    unset($r);
+    return $rows;
   }
 
   private static function _get_examen_aulas(int $examen_id): array {

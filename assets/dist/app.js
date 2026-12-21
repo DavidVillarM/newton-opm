@@ -1560,6 +1560,7 @@
         { label: 'Medicina (importar)', examenesSub: 'medicina' },
         { label: 'Cargar puntajes', examenesSub: 'cargar' },
         { label: 'Ver puntajes', examenesSub: 'ver' },
+        { label: 'Borrar exámenes', examenesSub: 'borrar', perm: 'admin' },
       ],
     },
     { id: 'resultados-main', label: 'Resultados', icon: 'puntajes' },
