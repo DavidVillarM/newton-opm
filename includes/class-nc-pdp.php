@@ -1968,6 +1968,7 @@ class NC_Pdp {
 
     $lineas = [];
     $vistas = [];
+    $validados = [];
     foreach ($pedidos as $p) {
       if (!is_array($p)) return ['ok' => false, 'mensaje' => 'Pedido inválido.'];
       $n = (int) ($p['n'] ?? 0);
@@ -1998,6 +1999,17 @@ class NC_Pdp {
       }
       $motivo = trim(preg_replace('/\s+/u', ' ', sanitize_textarea_field((string) ($p['motivo'] ?? ''))));
       if ($motivo !== '') $lineas[count($lineas) - 1] .= '. Motivo: ' . mb_substr($motivo, 0, 500);
+      $validados[] = [
+        'n' => $n,
+        'item_id' => $q['item_id'],
+        'materia_id' => $q['materia_id'],
+        'materia' => $q['materia'],
+        'clave' => $q['clave'],
+        'marcada' => $q['marcada'],
+        'tipo' => $tipo,
+        'opciones' => $tipo === 'ninguna' ? [] : $ops,
+        'motivo' => $motivo !== '' ? mb_substr($motivo, 0, 500) : '',
+      ];
     }
 
     global $wpdb;
@@ -2017,8 +2029,10 @@ class NC_Pdp {
       'leida' => 0,
       'created_at' => self::ahora(),
     ]);
+    // Pedido estructurado para Exámenes > Revisar exámenes; avisa por correo y en el OPM a los docentes de cada materia.
+    if (class_exists('NC_Revision')) NC_Revision::registrar($user_id, $alumno_id, $examen_id, $validados);
     $cant = count($lineas);
-    return ['ok' => true, 'mensaje' => 'Enviamos tu solicitud de cambio (' . $cant . ($cant === 1 ? ' pregunta' : ' preguntas') . '). Administración la va a revisar.'];
+    return ['ok' => true, 'mensaje' => 'Enviamos tu solicitud de cambio (' . $cant . ($cant === 1 ? ' pregunta' : ' preguntas') . '). Los docentes de la materia la van a revisar.'];
   }
 
   /** @return array{ok:bool,mensaje:string} */
@@ -2631,7 +2645,7 @@ class NC_Pdp {
     $t_mat = $wpdb->prefix . 'conducta_materias';
     $publicado = self::columna_existe($t_ex, 'origen') ? ' AND (e.origen IS NULL OR e.publicado_at IS NOT NULL)' : '';
     $rows = $wpdb->get_results($wpdb->prepare(
-      "SELECT r.examen_id, i.orden_canonico AS n, m.nombre AS materia, i.respuesta_correcta AS clave, i.anulado,
+      "SELECT r.examen_id, i.id AS item_id, i.materia_id, i.orden_canonico AS n, m.nombre AS materia, i.respuesta_correcta AS clave, i.anulado,
               r.respuesta_alumno AS marcada, r.es_correcta AS ok
        FROM $t_er r
        INNER JOIN $t_ei i ON i.id=r.item_id
@@ -2646,6 +2660,8 @@ class NC_Pdp {
       $c = (string) ($r['marcada'] ?? '');
       $out[(int) $r['examen_id']][] = [
         'n' => (int) $r['n'],
+        'item_id' => (int) $r['item_id'],
+        'materia_id' => (int) $r['materia_id'],
         'materia' => $r['materia'] ?: '',
         'clave' => (int) $r['anulado'] === 1 ? '' : strtoupper((string) $r['clave']),
         'anulado' => (int) $r['anulado'] === 1,
