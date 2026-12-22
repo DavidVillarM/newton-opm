@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) exit;
 class NC_Examenes_DB {
 
   public static function schema_version(): string {
-    return '1.1.0';
+    return '1.2.0';
   }
 
   public static function maybe_upgrade(): void {
@@ -216,6 +216,20 @@ class NC_Examenes_DB {
       UNIQUE KEY examen_aula (examen_id, aula_id),
       KEY examen_id (examen_id),
       KEY aula_id (aula_id)
+    ) $charset;";
+    dbDelta($sql);
+
+    // Clasificación del examen (publicado desde nw-sys): cursos, facultades y carreras a los que pertenece.
+    // Varias filas por examen; tipo = curso | facultad | carrera, ref_id = id en esa tabla.
+    $t_ec = $wpdb->prefix . 'conducta_examen_clasificacion';
+    $sql = "CREATE TABLE $t_ec (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      examen_id BIGINT UNSIGNED NOT NULL,
+      tipo VARCHAR(10) NOT NULL,
+      ref_id BIGINT UNSIGNED NOT NULL,
+      PRIMARY KEY  (id),
+      UNIQUE KEY examen_tipo_ref (examen_id, tipo, ref_id),
+      KEY tipo_ref (tipo, ref_id)
     ) $charset;";
     dbDelta($sql);
   }
