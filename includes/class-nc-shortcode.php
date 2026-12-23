@@ -31,6 +31,7 @@ class NC_Shortcode {
       $pdp_js = NC_URL . 'assets/dist/pdp.js';
       $ficha_js = NC_URL . 'assets/dist/ficha.js';
       $ficha_css = NC_URL . 'assets/dist/ficha.css';
+      $calendario_js = NC_URL . 'assets/dist/calendario.js';
 
       $js_path  = NC_PATH . 'assets/dist/app.js';
       $css_path = NC_PATH . 'assets/dist/app.css';
@@ -41,6 +42,7 @@ class NC_Shortcode {
       $pdp_js_path = NC_PATH . 'assets/dist/pdp.js';
       $ficha_js_path = NC_PATH . 'assets/dist/ficha.js';
       $ficha_css_path = NC_PATH . 'assets/dist/ficha.css';
+      $calendario_js_path = NC_PATH . 'assets/dist/calendario.js';
 
       $js_ver  = file_exists($js_path) ? filemtime($js_path) : NC_VERSION;
       $css_ver = file_exists($css_path) ? filemtime($css_path) : NC_VERSION;
@@ -51,6 +53,7 @@ class NC_Shortcode {
       $pdp_ver = file_exists($pdp_js_path) ? filemtime($pdp_js_path) : NC_VERSION;
       $ficha_js_ver = file_exists($ficha_js_path) ? filemtime($ficha_js_path) : NC_VERSION;
       $ficha_css_ver = file_exists($ficha_css_path) ? filemtime($ficha_css_path) : NC_VERSION;
+      $calendario_ver = file_exists($calendario_js_path) ? filemtime($calendario_js_path) : NC_VERSION;
 
       wp_enqueue_style('nc-app', $css, [], $css_ver);
       wp_enqueue_script('heic2any', 'https://unpkg.com/heic2any@0.0.4/dist/heic2any.min.js', [], '0.0.4', true);
@@ -62,6 +65,7 @@ class NC_Shortcode {
       wp_enqueue_style('nc-ficha', $ficha_css, [], $ficha_css_ver);
       wp_enqueue_script('nc-ficha', $ficha_js, [], $ficha_js_ver, true);
       wp_enqueue_script('nc-pdp', $pdp_js, ['nc-app', 'nc-ficha'], $pdp_ver, true);
+      wp_enqueue_script('nc-calendario', $calendario_js, ['nc-app'], $calendario_ver, true);
       // Cropper.js para recorte de imágenes
       //wp_enqueue_style('cropperjs', 'https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.1/cropper.min.css', [], '1.6.1');
       //wp_enqueue_script('cropperjs', 'https://cdnjs.cloudflare.com/ajax/libs/cropperjs/1.6.1/cropper.min.js', [], '1.6.1', true);

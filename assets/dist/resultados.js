@@ -53,14 +53,19 @@
         + '<p>Todavía no hay exámenes publicados en sus materias.</p></div>';
       return;
     }
+    // Ciclos evaluativos que tienen exámenes, en orden. El ciclo lo pone el servidor según la fecha del examen.
+    const ciclos = [...new Map(estado.examenes.filter(e => e.ciclo).map(e => [e.ciclo_numero, e.ciclo]))].sort((a, b) => a[0] - b[0]);
     container.innerHTML = `
       <div class="nc-card">
         <h3 style="margin:0 0 12px">Resultados de mi materia</h3>
         <div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end;margin-bottom:12px">
+          ${ciclos.length ? `<div class="nc-field"><label>Ciclo</label>
+            <select id="nc-res-ciclo" style="padding:8px;min-width:140px;border:1px solid #ddd;border-radius:4px">
+              <option value="">Todos</option>
+              ${ciclos.map(([n, nombre]) => `<option value="${n}">${esc(nombre)}</option>`).join('')}
+            </select></div>` : ''}
           <div class="nc-field"><label>Examen</label>
-            <select id="nc-res-ex" style="padding:8px;min-width:260px;border:1px solid #ddd;border-radius:4px">
-              ${estado.examenes.map(e => `<option value="${e.id}">${esc(e.nombre)} (${esc(e.fecha)})</option>`).join('')}
-            </select></div>
+            <select id="nc-res-ex" style="padding:8px;min-width:260px;border:1px solid #ddd;border-radius:4px"></select></div>
           <div class="nc-field"><label>Materia</label>
             <select id="nc-res-mat" style="padding:8px;min-width:200px;border:1px solid #ddd;border-radius:4px"></select></div>
         </div>
@@ -68,7 +73,13 @@
       </div>`;
     const selEx = container.querySelector('#nc-res-ex');
     const selMat = container.querySelector('#nc-res-mat');
+    const selCiclo = container.querySelector('#nc-res-ciclo');
     const body = container.querySelector('#nc-res-body');
+    function llenarExamenes() {
+      const n = selCiclo ? selCiclo.value : '';
+      selEx.innerHTML = estado.examenes.filter(e => n === '' || String(e.ciclo_numero) === n)
+        .map(e => `<option value="${e.id}">${esc(e.nombre)} (${esc(e.fecha)}${e.ciclo ? ' · ' + esc(e.ciclo) : ''})</option>`).join('');
+    }
     function llenarMaterias() {
       const ex = estado.examenes.find(e => String(e.id) === selEx.value);
       selMat.innerHTML = (ex ? ex.materias : []).map(m => `<option value="${m.materia_id}">${esc(m.nombre)}</option>`).join('');
@@ -85,6 +96,8 @@
     }
     selEx.onchange = () => { llenarMaterias(); cargar(); };
     selMat.onchange = cargar;
+    if (selCiclo) selCiclo.onchange = () => { llenarExamenes(); llenarMaterias(); cargar(); };
+    llenarExamenes();
     llenarMaterias();
     await cargar();
   }
