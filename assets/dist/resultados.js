@@ -35,6 +35,20 @@
     muy_dificil: 'Menos del 20% la acertó.',
   };
 
+  // Revisión de preguntas (pedidos de cambio): En revisión / Revisado / Revisada, igual que en Mi ficha.
+  const REV_TXT = { en_revision: 'En revisión', revisado: 'Revisado', confirmada: 'Revisada' };
+  const REV_COLOR = { en_revision: 'background:#fef3c7;color:#92400e', revisado: 'background:#dbeafe;color:#1e40af', confirmada: 'background:#f3f4f6;color:#374151' };
+  const REV_BORDE = { en_revision: 'border-bottom:3px solid #f59e0b', revisado: 'border-bottom:3px solid #2563eb', confirmada: '' };
+  function rev(n) { const d = estado.datos; return (d && d.revisiones && d.revisiones[n]) || null; }
+  function revTag(r) { return `<span style="${REV_COLOR[r.estado] || ''};font-size:10px;font-weight:700;padding:0 4px;border-radius:4px">${esc(REV_TXT[r.estado] || r.estado)}</span>`; }
+  function revLista() {
+    const d = estado.datos;
+    const rs = d ? d.items.map(i => rev(i.n)).filter(Boolean) : [];
+    if (!rs.length) return '';
+    return `<h4 style="margin:16px 0 6px">Revisiones</h4><ul style="margin:0;padding-left:18px;font-size:13px;line-height:1.7">${
+      rs.map(r => `<li><b>Pregunta ${r.n}</b> ${revTag(r)} ${esc(r.texto.replace(/^(En revisión|Revisado|Revisada)[.:]\s*/, ''))}</li>`).join('')}</ul>`;
+  }
+
   let estado = { examenes: [], datos: null, orden: { col: 'puesto', asc: true }, aula: '' };
 
   async function render(container) {
@@ -233,19 +247,21 @@
       </div>
       <div style="overflow:auto"><table class="nc-table" style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr>${cols.map(([c, t]) => `<th style="${TH}" data-col="${c}">${t}${flecha(c)}</th>`).join('')}
-          ${d.items.map(i => `<th style="${TD};text-align:center;white-space:nowrap" title="${i.anulado ? 'Anulada' : 'Clave ' + esc(i.clave)}${i.tema ? ' · ' + esc(i.tema) : ''}">${i.n}<br><span style="font-weight:400;color:#15803d">${i.anulado ? '—' : esc(i.clave)}</span></th>`).join('')}</tr></thead>
+          ${d.items.map(i => { const r = rev(i.n); return `<th style="${TD};text-align:center;white-space:nowrap${r ? ';' + REV_BORDE[r.estado] : ''}" title="${i.anulado ? 'Anulada' : 'Clave ' + esc(i.clave)}${i.tema ? ' · ' + esc(i.tema) : ''}${r ? ' · ' + esc(r.texto) : ''}">${i.n}<br><span style="font-weight:400;color:#15803d">${i.anulado ? (r ? 'Z' : '—') : esc(i.clave)}</span>${r ? '<br>' + revTag(r) : ''}</th>`; }).join('')}</tr></thead>
         <tbody>${lista.map(a => `<tr><td style="${TD};text-align:right">${a.puesto}</td><td style="${TD}">${esc(a.apellidos)}</td>
           <td style="${TD}">${esc(a.nombres)}</td><td style="${TD}">${esc(a.ci)}</td><td style="${TD}">${esc(a.aula || '')}</td>
           <td style="${TD};text-align:right"><b>${fmt(a.puntaje)}</b></td><td style="${TD};text-align:right">${a.aciertos == null ? '' : a.aciertos + '/' + d.items.length}</td>
           ${d.items.map((it, k) => { const m = marca(a, k, it); return `<td style="${TD};text-align:center;${COLOR[m.estilo]}">${m.c === '-' ? '–' : esc(m.c)}</td>`; }).join('')}</tr>`).join('')}</tbody>
       </table></div>
+      ${revLista()}
       <h4 style="margin:16px 0 6px">Análisis de preguntas${alertas.length ? ` <span style="color:#c2410c;font-weight:400">(${alertas.length} para revisar)</span>` : ''}</h4>
       <div style="overflow:auto"><table class="nc-table" style="width:100%;border-collapse:collapse;font-size:12px">
         <thead><tr><th style="${TD}">N°</th><th style="${TD}">Tema</th><th style="${TD}">Clave</th><th style="${TD}">Aciertos</th>
           <th style="${TD}">A</th><th style="${TD}">B</th><th style="${TD}">C</th><th style="${TD}">D</th><th style="${TD}">En blanco</th><th style="${TD}">Observación</th></tr></thead>
         <tbody>${d.items.map(i => {
           const op = k => { const v = i.opciones[k]; const ok = k === i.clave; return `<td style="${TD};text-align:right${ok ? ';font-weight:700;color:#15803d' : ''}">${pct(v || 0)}</td>`; };
-          const obs = i.anulado ? 'Anulada (punto para todos)' : (ALERTAS[i.alerta] || '');
+          const r = rev(i.n);
+          const obs = (r ? r.texto + ' ' : '') + (i.anulado ? 'Anulada (punto para todos)' : (ALERTAS[i.alerta] || ''));
           return `<tr style="${i.alerta ? 'background:#fff7ed' : ''}"><td style="${TD};text-align:right">${i.n}</td><td style="${TD}">${esc(i.tema || '')}</td>
             <td style="${TD};text-align:center">${i.anulado ? '—' : esc(i.clave)}</td><td style="${TD};text-align:right">${pct(i.aciertos)}</td>
             ${op('A')}${op('B')}${op('C')}${op('D')}<td style="${TD};text-align:right">${pct(i.opciones['-'] || 0)}</td><td style="${TD}">${esc(obs)}</td></tr>`;
