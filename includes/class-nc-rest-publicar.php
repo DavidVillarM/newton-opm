@@ -206,14 +206,14 @@ class NC_Rest_Publicar {
     } else {
       $tablas = ['curso' => ['cursos', 'conducta_cursos'], 'facultad' => ['facultades', 'conducta_facultades'],
                  'carrera' => ['carreras', 'conducta_carreras']];
-      foreach ($tablas as $tipo => [$clave, $tabla]) {
+      foreach ($tablas as $clase => [$clave, $tabla]) {
         $ids = array_values(array_unique(array_filter(array_map('intval', (array) ($cp[$clave] ?? [])))));
         if (!$ids) continue;
         $ok = array_map('intval', (array) $wpdb->get_col(
           "SELECT id FROM {$wpdb->prefix}$tabla WHERE id IN (" . implode(',', $ids) . ")"
         ));
-        foreach (array_diff($ids, $ok) as $mal) $errores[] = "$tipo $mal no existe en OPM.";
-        $clasif[$tipo] = $ok;
+        foreach (array_diff($ids, $ok) as $mal) $errores[] = "$clase $mal no existe en OPM.";
+        $clasif[$clase] = $ok;
       }
       if (!$clasif['curso'] && !$clasif['facultad'] && !$clasif['carrera']) {
         $errores[] = 'Elegí al menos un Curso, una Facultad o una Carrera para el examen.';
@@ -276,6 +276,7 @@ class NC_Rest_Publicar {
       'alumnos'    => count($d['alumnos']),
       'items'      => count($d['items']),
       'rechazados' => $rechazados,
+      'ciclo'      => $d['tipo'] === 'medicina' ? NC_Calendario::ciclo_de_fecha($d['fecha']) : null,   // sale de la fecha; null = fuera del calendario
     ];
     $dest = self::destinatarios($d['clasif'], array_keys($d['materias']));
     $resumen['destinatarios'] = [
