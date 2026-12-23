@@ -481,6 +481,10 @@
     const panel = wrap.querySelector('#nf-cambio');
     const panelPreg = wrap.querySelector('#nf-preg');
     const preguntas = data.preguntas || {};
+    // Estado de revisión de cada pregunta con pedidos de cambio (igual para todos los alumnos del examen).
+    const revisiones = data.revisiones || {};
+    const REV_TXT = { en_revision: 'En revisión', revisado: 'Revisado', confirmada: 'Revisada' };
+    function revDe(examenId, n) { return (revisiones[examenId] || {})[n] || null; }
     // Respuesta marcada en cada pregunta, con los colores de "Resultados de mi materia":
     // verde correcta, rojo incorrecta, gris en blanco o anulada.
     function abrirPreguntas(g, soloMateria) {
@@ -499,22 +503,32 @@
         const ok = qs.filter(function (q) { return q.ok; }).length;
         const celdas = qs.map(function (q) {
           const estado = q.anulado ? 'gris' : (q.ok ? 'ok' : (q.marcada === '-' ? 'gris' : 'mal'));
+          const rev = revDe(g.examen_id, q.n);
           const titulo = 'Pregunta ' + q.n + ': marcaste ' + (q.marcada === '-' ? 'nada' : (q.marcada === '*' ? 'más de una opción' : q.marcada))
-            + (q.anulado ? ' · anulada (cuenta para todos)' : ' · correcta ' + q.clave);
-          return '<div class="nf-q" title="' + esc(titulo) + '"><span class="nf-q-n">' + q.n + '</span>'
+            + (q.anulado ? ' · anulada (cuenta para todos)' : ' · correcta ' + q.clave) + (rev ? ' · ' + rev.texto : '');
+          return '<div class="nf-q' + (rev ? ' rev-' + rev.estado : '') + '" title="' + esc(titulo) + '"><span class="nf-q-n">' + q.n + '</span>'
             + '<b class="nf-q-m ' + estado + '">' + (q.marcada === '-' ? '–' : esc(q.marcada)) + '</b>'
-            + '<span class="nf-q-c">' + (q.anulado ? '—' : esc(q.clave)) + '</span></div>';
+            + '<span class="nf-q-c">' + (q.anulado ? (rev ? 'Z' : '—') : esc(q.clave)) + '</span>'
+            + (rev ? '<span class="nf-q-rev ' + rev.estado + '">' + (rev.estado === 'en_revision' ? 'rev.' : (rev.estado === 'revisado' ? 'rvdo' : 'ok')) + '</span>' : '') + '</div>';
         }).join('');
         return '<div class="nf-q-bloque"><div class="nf-q-h"><strong>' + esc(m) + '</strong><span>' + ok + ' / ' + qs.length + ' correctas</span></div>'
           + '<div class="nf-q-grid">' + celdas + '</div></div>';
       }).join('');
+      const revs = lista.map(function (q) { return revDe(g.examen_id, q.n); }).filter(Boolean)
+        .sort(function (a, b) { return a.n - b.n; });
+      const listaRev = revs.length ? '<div class="nf-q-bloque"><div class="nf-q-h"><strong>Revisiones</strong></div><ul class="nf-rev-lista">'
+        + revs.map(function (r) {
+          return '<li><b>Pregunta ' + r.n + '</b> <span class="nf-q-rev ' + r.estado + '">' + esc(REV_TXT[r.estado] || r.estado) + '</span> '
+            + esc(r.texto.replace(/^(En revisión|Revisado|Revisada)[.:]\s*/, '')) + '</li>';
+        }).join('') + '</ul></div>' : '';
       panelPreg.hidden = false;
       panelPreg.innerHTML = '<div class="nf-q-top"><div><strong>Respuestas por pregunta</strong>'
         + '<p class="nf-note">' + esc(g.examen) + ' · ' + fecha(g.fecha) + '</p></div>'
         + '<button class="nf-btn secondary" type="button" data-cerrar="1">Cerrar</button></div>'
         + '<p class="nf-q-ley">Arriba el número de pregunta, al medio lo que marcaste y abajo la respuesta correcta. '
         + '<span class="nf-q-m ok">correcta</span> <span class="nf-q-m mal">incorrecta</span> <span class="nf-q-m gris">– en blanco / anulada</span> · * = marcaste más de una</p>'
-        + (bloques || '<p class="nf-note">No hay respuestas cargadas para este examen.</p>');
+        + (revs.length ? '<p class="nf-q-ley"><span class="nf-q-rev en_revision">rev.</span> en revisión · <span class="nf-q-rev revisado">rvdo</span> revisado: la clave cambió · <span class="nf-q-rev confirmada">ok</span> revisada: se mantiene la clave · Z = anulada</p>' : '')
+        + (bloques || '<p class="nf-note">No hay respuestas cargadas para este examen.</p>') + listaRev;
       panelPreg.querySelector('[data-cerrar]').onclick = function () { panelPreg.hidden = true; panelPreg.innerHTML = ''; };
       panelPreg.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     }
@@ -541,7 +555,8 @@
       const pedidos = {};
       const bloques = orden.map(function (m) {
         const celdas = porMat[m].map(function (q) {
-          const tit = q.anulado ? 'Pregunta ' + q.n + ': ya está anulada' : 'Pregunta ' + q.n + ': marcaste ' + (q.marcada === '-' ? 'nada' : q.marcada) + ' · correcta ' + q.clave;
+          const rv = revDe(g.examen_id, q.n);
+          const tit = (q.anulado ? 'Pregunta ' + q.n + ': ya está anulada' : 'Pregunta ' + q.n + ': marcaste ' + (q.marcada === '-' ? 'nada' : q.marcada) + ' · correcta ' + q.clave) + (rv ? ' · ' + rv.texto : '');
           return '<button type="button" class="nf-sel-q" data-n="' + q.n + '" aria-pressed="false" title="' + esc(tit) + '"' + (q.anulado ? ' disabled' : '') + '>' + q.n + '</button>';
         }).join('');
         return '<div class="nf-q-bloque"><div class="nf-q-h"><strong>' + esc(m || 'Sin materia') + '</strong></div><div class="nf-q-grid">' + celdas + '</div></div>';

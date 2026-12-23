@@ -38,8 +38,8 @@
 
   function pide(p) {
     if (p.tipo === 'otra') return 'La correcta es ' + p.opciones.join('');
-    if (p.tipo === 'ninguna') return 'Ninguna es correcta: anular';
-    if (p.tipo === 'varias') return 'Son correctas ' + p.opciones.join(', ') + ': anular';
+    if (p.tipo === 'ninguna') return 'Z: ninguna es correcta';
+    if (p.tipo === 'varias') return 'Z: son correctas ' + p.opciones.join(', ');
     return p.tipo;
   }
 
@@ -59,7 +59,8 @@
       <div class="nc-card">
         <h3 style="margin:0 0 6px">Revisar exámenes</h3>
         <p style="margin:0 0 12px;opacity:.8">Pedidos de cambio que hicieron los alumnos desde Mi ficha, pregunta por pregunta.
-          Aceptar un pedido no cambia los puntajes: la clave se corrige en nw-sys y se vuelve a publicar.</p>
+          Cada pregunta con pedidos aparece como "En revisión" para alumnos y docentes hasta que se decide.
+          Un cambio de clave no cambia los puntajes acá: se corrige en nw-sys y se vuelve a publicar, y entonces la pregunta pasa a "Revisado".</p>
         <div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end;margin-bottom:12px">
           <div class="nc-field"><label>Estado</label>
             <select id="nc-rev-estado">
@@ -133,71 +134,90 @@
     return Object.keys(c).sort((a, b) => c[b] - c[a]).map(k => c[k] + ' × ' + k).join(' · ');
   }
 
+  const REV_TXT = { en_revision: 'En revisión', revisado: 'Revisado', confirmada: 'Revisada' };
+  const REV_COLOR = { en_revision: 'background:#fef3c7;color:#92400e', revisado: 'background:#dbeafe;color:#1e40af', confirmada: 'background:#f3f4f6;color:#374151' };
+
   function bloquePregunta(ps) {
     const p0 = ps[0];
+    const ep = (st.datos.preguntas || {})[p0.examen_id + ':' + p0.n] || null;
+    const claveActual = ep && ep.clave_actual ? ep.clave_actual : (p0.clave || '—');
     const box = document.createElement('div');
     box.style.cssText = 'border:1px solid #e5e7eb;border-radius:8px;padding:10px;margin-bottom:10px';
     const filas = ps.map(p => `
       <tr>
-        <td style="${TD}"><input type="checkbox" data-id="${p.id}" ${p.estado === 'pendiente' ? 'checked' : ''}></td>
         <td style="${TD}">${esc(p.alumno)}${p.ci ? '<br><small style="opacity:.7">CI ' + esc(p.ci) + '</small>' : ''}</td>
         <td style="${TD};text-align:center">${esc(p.marcada || '-')}</td>
         <td style="${TD}">${esc(pide(p))}</td>
         <td style="${TD}">${esc(p.motivo || '')}</td>
         <td style="${TD};color:${ESTADO_COLOR[p.estado] || '#333'};font-weight:600">${esc(ESTADO_TXT[p.estado] || p.estado)}
           ${p.revisor ? '<br><small style="opacity:.7;font-weight:400">' + esc(p.revisor) + (p.revisado_at ? ' · ' + fecha(p.revisado_at) : '') + '</small>' : ''}</td>
-        <td style="${TD}">${esc(p.respuesta || '')}</td>
       </tr>`).join('');
+    const res = ep && ep.resultado;
+    const sel = res ? res.tipo : '';
+    const opsRes = res ? res.opciones : [];
+    const letras = (name, tipo) => ['A', 'B', 'C', 'D'].map(o =>
+      `<label style="margin-right:8px"><input type="${tipo}" name="${name}" value="${o}" ${opsRes.includes(o) && sel === name.split('-')[0] ? 'checked' : ''}> ${o}</label>`).join('');
+    const uid = 'q' + p0.examen_id + '_' + p0.n;
     box.innerHTML = `
-      <div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:8px">
+      <div style="display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;margin-bottom:6px">
         <b>Pregunta ${p0.n}</b>
         <span>${esc(p0.materia || 'Sin materia')}</span>
-        <span>Clave: <b>${esc(p0.clave || '—')}</b></span>
-        <span style="opacity:.8">${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'}: ${esc(resumen(ps))}</span>
+        <span>Clave publicada: <b>${esc(claveActual)}</b></span>
+        ${ep ? `<span style="${REV_COLOR[ep.estado] || ''};font-size:12px;font-weight:700;padding:1px 6px;border-radius:4px">${esc(REV_TXT[ep.estado] || ep.estado)}</span>` : ''}
       </div>
+      ${ep ? `<p style="margin:0 0 8px;font-size:13px;opacity:.85">${esc(ep.texto)} <small>(esto ven alumnos y docentes)</small></p>` : ''}
       <div style="overflow-x:auto">
         <table style="border-collapse:collapse;width:100%;font-size:14px">
           <thead><tr>
-            <th style="${TH}"><input type="checkbox" data-todos title="Marcar todos"></th>
             <th style="${TH}">Alumno</th><th style="${TH}">Marcó</th><th style="${TH}">Pide</th>
-            <th style="${TH}">Motivo</th><th style="${TH}">Estado</th><th style="${TH}">Respuesta</th>
+            <th style="${TH}">Motivo</th><th style="${TH}">Estado</th>
           </tr></thead>
           <tbody>${filas}</tbody>
         </table>
       </div>
-      <div style="margin-top:8px">
-        <textarea rows="2" style="width:100%;box-sizing:border-box" placeholder="Respuesta para los alumnos marcados (obligatoria para rechazar)"></textarea>
+      <fieldset style="margin-top:8px;border:1px solid #e5e7eb;border-radius:6px;padding:8px">
+        <legend style="font-weight:600;padding:0 4px">Decisión sobre la pregunta</legend>
+        <label style="display:block"><input type="radio" name="${uid}" value="mantener" ${sel === 'mantener' ? 'checked' : ''}> Mantener la clave ${esc(claveActual)}</label>
+        <div><label><input type="radio" name="${uid}" value="otra" ${sel === 'otra' ? 'checked' : ''}> La correcta es otra:</label> <span data-ops="otra">${letras('otra-' + uid, 'radio')}</span></div>
+        <label style="display:block"><input type="radio" name="${uid}" value="ninguna" ${sel === 'ninguna' ? 'checked' : ''}> Z: ninguna opción es correcta (anular)</label>
+        <div><label><input type="radio" name="${uid}" value="varias" ${sel === 'varias' ? 'checked' : ''}> Z: hay más de una correcta (anular):</label> <span data-ops="varias">${letras('varias-' + uid, 'checkbox')}</span></div>
+        <textarea rows="2" style="width:100%;box-sizing:border-box;margin-top:6px" placeholder="Respuesta para los alumnos (obligatoria si se mantiene la clave)">${esc(ep && ep.respuesta || '')}</textarea>
         <div class="nc-row nc-row-wrap" style="gap:8px;margin-top:6px">
-          <button type="button" class="nc-btn" data-estado="aceptado" style="background:#15803d;color:#fff">Aceptar marcados</button>
-          <button type="button" class="nc-btn" data-estado="rechazado" style="background:#b91c1c;color:#fff">Rechazar marcados</button>
-          <button type="button" class="nc-btn" data-estado="pendiente">Volver a pendiente</button>
+          <button type="button" class="nc-btn" data-accion="guardar" style="background:#1d4ed8;color:#fff">Guardar decisión</button>
+          ${res ? '<button type="button" class="nc-btn" data-accion="reabrir">Reabrir</button>' : ''}
           <span data-msg style="align-self:center"></span>
         </div>
-      </div>`;
-    const todos = box.querySelector('[data-todos]');
-    const checks = [...box.querySelectorAll('tbody input[type=checkbox]')];
-    todos.checked = checks.length > 0 && checks.every(c => c.checked);
-    todos.onchange = () => checks.forEach(c => { c.checked = todos.checked; });
+        <p style="margin:6px 0 0;font-size:12px;opacity:.75">Los pedidos que piden exactamente lo decidido quedan aceptados y los demás rechazados; cada alumno recibe el aviso.
+          Un cambio de clave se ve como "Revisado" cuando se corrige en nw-sys y se vuelve a publicar.</p>
+      </fieldset>`;
     const msg = box.querySelector('[data-msg]');
     const txt = box.querySelector('textarea');
-    box.querySelectorAll('button[data-estado]').forEach(btn => {
-      btn.onclick = async () => {
-        const ids = checks.filter(c => c.checked).map(c => Number(c.dataset.id));
-        if (!ids.length) { msg.textContent = 'Marcá al menos un alumno.'; return; }
-        const estado = btn.dataset.estado;
-        if (estado === 'rechazado' && !txt.value.trim()) { msg.textContent = 'Escribí por qué se rechaza: el alumno lo va a ver.'; txt.focus(); return; }
-        box.querySelectorAll('button').forEach(b => { b.disabled = true; });
-        msg.textContent = 'Guardando…';
-        try {
-          await api('/revision/pedidos/decidir', { method: 'POST', body: { ids, estado, respuesta: txt.value.trim() } });
-          await cargar();
-          if (typeof window.NC_actualizarPendientesRevision === 'function') window.NC_actualizarPendientesRevision();
-        } catch (e) {
-          msg.textContent = e.message;
-          box.querySelectorAll('button').forEach(b => { b.disabled = false; });
-        }
-      };
-    });
+    const enviar = async (body) => {
+      box.querySelectorAll('button').forEach(b => { b.disabled = true; });
+      msg.textContent = 'Guardando…';
+      try {
+        await api('/revision/preguntas/decidir', { method: 'POST', body });
+        await cargar();
+        if (typeof window.NC_actualizarPendientesRevision === 'function') window.NC_actualizarPendientesRevision();
+      } catch (e) {
+        msg.textContent = e.message;
+        box.querySelectorAll('button').forEach(b => { b.disabled = false; });
+      }
+    };
+    box.querySelector('[data-accion="guardar"]').onclick = () => {
+      const r = box.querySelector(`input[name="${uid}"]:checked`);
+      if (!r) { msg.textContent = 'Elegí una decisión.'; return; }
+      const resultado = r.value;
+      let opciones = [];
+      if (resultado === 'otra') opciones = [...box.querySelectorAll(`input[name="otra-${uid}"]:checked`)].map(x => x.value);
+      if (resultado === 'varias') opciones = [...box.querySelectorAll(`input[name="varias-${uid}"]:checked`)].map(x => x.value);
+      if (resultado === 'otra' && opciones.length !== 1) { msg.textContent = 'Elegí cuál es la correcta.'; return; }
+      if (resultado === 'varias' && opciones.length < 2) { msg.textContent = 'Marcá al menos dos correctas.'; return; }
+      if (resultado === 'mantener' && !txt.value.trim()) { msg.textContent = 'Escribí por qué se mantiene la clave: los alumnos lo van a ver.'; txt.focus(); return; }
+      enviar({ examen_id: p0.examen_id, n: p0.n, resultado, opciones, respuesta: txt.value.trim() });
+    };
+    const reabrir = box.querySelector('[data-accion="reabrir"]');
+    if (reabrir) reabrir.onclick = () => enviar({ examen_id: p0.examen_id, n: p0.n, resultado: 'reabrir' });
     return box;
   }
 

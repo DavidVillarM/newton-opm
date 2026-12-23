@@ -234,6 +234,8 @@ class NC_Rest_Docente {
       'alumnos' => $alumnos,
       'items' => $items,
       'temas' => $temas_out,
+      // Estado de revisión de las preguntas con pedidos de cambio (n => {estado, texto, ...}), ver NC_Revision.
+      'revisiones' => (object) (class_exists('NC_Revision') ? (NC_Revision::estados_preguntas([$examen_id])[$examen_id] ?? []) : []),
     ], 200);
   }
 

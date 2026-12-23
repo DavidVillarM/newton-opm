@@ -1171,3 +1171,13 @@ body.opm-app-page .np-ficha-modal .nc-modal-b {
   .nf-row { flex-wrap: wrap; }
   .nf-row .nc-btn { width: 100%; }
 }
+
+/* Revisión de preguntas: En revisión / Revisado / Revisada (se mantiene la clave) */
+.nf-q.rev-en_revision { border-color: #f59e0b; }
+.nf-q.rev-revisado { border-color: #2563eb; }
+.nf-q-rev { display: inline-block; font-size: 9px; font-weight: 700; line-height: 1.4; padding: 0 4px; border-radius: 4px; text-transform: uppercase; }
+.nf-q-rev.en_revision { background: #fef3c7; color: #92400e; }
+.nf-q-rev.revisado { background: #dbeafe; color: #1e40af; }
+.nf-q-rev.confirmada { background: #f3f4f6; color: #374151; }
+.nf-rev-lista { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+.nf-rev-lista .nf-q-rev { font-size: 10px; }
