@@ -28,6 +28,7 @@ class NC_Shortcode {
       $asistencia_js = NC_URL . 'assets/dist/asistencia.js';
       $examenes_js = NC_URL . 'assets/dist/examenes.js';
       $resultados_js = NC_URL . 'assets/dist/resultados.js';
+      $revision_js = NC_URL . 'assets/dist/revision.js';
       $pdp_js = NC_URL . 'assets/dist/pdp.js';
       $ficha_js = NC_URL . 'assets/dist/ficha.js';
       $ficha_css = NC_URL . 'assets/dist/ficha.css';
@@ -38,6 +39,7 @@ class NC_Shortcode {
       $asistencia_js_path = NC_PATH . 'assets/dist/asistencia.js';
       $examenes_js_path = NC_PATH . 'assets/dist/examenes.js';
       $resultados_js_path = NC_PATH . 'assets/dist/resultados.js';
+      $revision_js_path = NC_PATH . 'assets/dist/revision.js';
       $pdp_js_path = NC_PATH . 'assets/dist/pdp.js';
       $ficha_js_path = NC_PATH . 'assets/dist/ficha.js';
       $ficha_css_path = NC_PATH . 'assets/dist/ficha.css';
@@ -48,6 +50,7 @@ class NC_Shortcode {
       $asistencia_ver = file_exists($asistencia_js_path) ? filemtime($asistencia_js_path) : NC_VERSION;
       $examenes_ver = file_exists($examenes_js_path) ? filemtime($examenes_js_path) : NC_VERSION;
       $resultados_ver = file_exists($resultados_js_path) ? filemtime($resultados_js_path) : NC_VERSION;
+      $revision_ver = file_exists($revision_js_path) ? filemtime($revision_js_path) : NC_VERSION;
       $pdp_ver = file_exists($pdp_js_path) ? filemtime($pdp_js_path) : NC_VERSION;
       $ficha_js_ver = file_exists($ficha_js_path) ? filemtime($ficha_js_path) : NC_VERSION;
       $ficha_css_ver = file_exists($ficha_css_path) ? filemtime($ficha_css_path) : NC_VERSION;
@@ -59,6 +62,7 @@ class NC_Shortcode {
       wp_enqueue_script('nc-asistencia', $asistencia_js, ['nc-app'], $asistencia_ver, true);
       wp_enqueue_script('nc-examenes', $examenes_js, ['nc-app'], $examenes_ver, true);
       wp_enqueue_script('nc-resultados', $resultados_js, ['nc-app'], $resultados_ver, true);
+      wp_enqueue_script('nc-revision', $revision_js, ['nc-app'], $revision_ver, true);
       wp_enqueue_style('nc-ficha', $ficha_css, [], $ficha_css_ver);
       wp_enqueue_script('nc-ficha', $ficha_js, [], $ficha_js_ver, true);
       wp_enqueue_script('nc-pdp', $pdp_js, ['nc-app', 'nc-ficha'], $pdp_ver, true);

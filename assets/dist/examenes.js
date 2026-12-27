@@ -49,6 +49,7 @@
     { id: 'medicina', label: 'Medicina (importar)' },
     { id: 'cargar', label: 'Cargar puntajes' },
     { id: 'ver', label: 'Ver puntajes' },
+    { id: 'revisar', label: 'Revisar exámenes' },
     { id: 'borrar', label: 'Borrar exámenes', adminOnly: true },
   ];
 
@@ -76,6 +77,11 @@
       if (id === 'medicina') return renderMedicina();
       if (id === 'cargar') return renderCargar();
       if (id === 'ver') return renderVer();
+      if (id === 'revisar') {
+        if (window.NC_Revision && typeof window.NC_Revision.render === 'function') return window.NC_Revision.render(contentEl);
+        contentEl.innerHTML = '<div class="nc-card"><p>Módulo de revisión no disponible. Compruebe que revision.js esté cargado.</p></div>';
+        return;
+      }
       if (id === 'borrar') return renderBorrar();
     }
 
@@ -83,7 +89,7 @@
     const wrap = document.createElement('div');
     wrap.className = 'nc-examenes-wrap';
     const header = document.createElement('div');
-    header.innerHTML = '<h3 style="margin:0 0 14px">Puntajes o exámenes</h3>';
+    header.innerHTML = '<h3 style="margin:0 0 14px">Exámenes</h3>';
     wrap.appendChild(header);
     const subTabs = document.createElement('div');
     subTabs.className = 'nc-tabs nc-row-wrap';
