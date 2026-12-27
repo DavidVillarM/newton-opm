@@ -1570,6 +1570,7 @@
       ],
     },
     { id: 'resultados-main', label: 'Resultados', icon: 'puntajes' },
+    { id: 'calendario-main', label: 'Calendario', icon: 'asistencia' },
     {
       id: 'reportes-main', label: 'Reportes', icon: 'reportes',
       children: [
@@ -2068,6 +2069,15 @@
         view.innerHTML = '<div class="nc-card"><p>Módulo de resultados no disponible. Compruebe que resultados.js esté cargado.</p></div>';
       }
       setActiveTab('resultados-main', {});
+    }
+
+    if (id === 'calendario-main') {
+      if (window.NC_Calendario && typeof window.NC_Calendario.render === 'function') {
+        await window.NC_Calendario.render(view);
+      } else {
+        view.innerHTML = '<div class="nc-card"><p>Módulo de calendario no disponible. Compruebe que calendario.js esté cargado.</p></div>';
+      }
+      setActiveTab('calendario-main', {});
     }
 
     if (id === 'pdp-main') {

@@ -82,9 +82,9 @@ class NC_Rest_Docente {
     if (!$mias) return new WP_REST_Response(['items' => [], 'materias' => []], 200);
     $ids = implode(',', array_map('intval', array_keys($mias)));
     $rows = $wpdb->get_results(
-      "SELECT e.id, e.nombre, e.fecha, e.tipo, em.materia_id, em.puntos_maximos
+      "SELECT e.id, e.nombre, e.fecha, e.tipo, em.materia_id, em.puntos_maximos, ci.numero AS ciclo_numero, ci.nombre AS ciclo
        FROM " . self::t('examenes') . " e
-       INNER JOIN " . self::t('examen_materias') . " em ON em.examen_id=e.id
+       INNER JOIN " . self::t('examen_materias') . " em ON em.examen_id=e.id" . NC_Calendario::join_ciclo() . "
        WHERE e.activo=1 AND e.publicado_at IS NOT NULL AND em.materia_id IN ($ids)
        ORDER BY e.fecha DESC, e.id DESC, em.materia_id",
       ARRAY_A
@@ -92,7 +92,13 @@ class NC_Rest_Docente {
     $ex = [];
     foreach ((array) $rows as $r) {
       $id = (int) $r['id'];
-      if (!isset($ex[$id])) $ex[$id] = ['id' => $id, 'nombre' => $r['nombre'], 'fecha' => $r['fecha'], 'materias' => []];
+      if (!isset($ex[$id])) {
+        $ex[$id] = [
+          'id' => $id, 'nombre' => $r['nombre'], 'fecha' => $r['fecha'],
+          'ciclo' => $r['ciclo'], 'ciclo_numero' => $r['ciclo'] === null ? null : (int) $r['ciclo_numero'],
+          'materias' => [],
+        ];
+      }
       $ex[$id]['materias'][] = [
         'materia_id' => (int) $r['materia_id'],
         'nombre' => $mias[(int) $r['materia_id']] ?? '',
