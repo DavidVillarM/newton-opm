@@ -33,7 +33,13 @@ class NC_Revision {
   const COPIA_LOGIN_INICIAL = 'christianucedo';
 
   public static function schema_version(): string {
-    return '1.0.0';
+    return '1.1.0';
+  }
+
+  /** Decisión por pregunta (una por examen y número de pregunta; el número no cambia al volver a publicar). */
+  public static function t_preguntas(): string {
+    global $wpdb;
+    return $wpdb->prefix . 'conducta_revision_preguntas';
   }
 
   public static function t(): string {
@@ -80,6 +86,23 @@ class NC_Revision {
       KEY estado (estado)
     ) $charset;";
     dbDelta($sql);
+
+    $t = self::t_preguntas();
+    $sql = "CREATE TABLE $t (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      examen_id BIGINT UNSIGNED NOT NULL,
+      n INT UNSIGNED NOT NULL,
+      materia_id BIGINT UNSIGNED NULL,
+      resultado VARCHAR(10) NOT NULL,
+      opciones VARCHAR(20) NOT NULL DEFAULT '',
+      clave_original VARCHAR(5) NOT NULL DEFAULT '',
+      respuesta TEXT NULL,
+      decidido_por BIGINT UNSIGNED NULL,
+      decidido_at DATETIME NOT NULL,
+      PRIMARY KEY (id),
+      UNIQUE KEY examen_n (examen_id, n)
+    ) $charset;";
+    dbDelta($sql);
   }
 
   public static function register_routes(string $ns): void {
@@ -91,6 +114,11 @@ class NC_Revision {
     register_rest_route($ns, '/revision/pedidos/decidir', [
       'methods' => WP_REST_Server::CREATABLE,
       'callback' => [__CLASS__, 'rest_decidir'],
+      'permission_callback' => [__CLASS__, 'can_review'],
+    ]);
+    register_rest_route($ns, '/revision/preguntas/decidir', [
+      'methods' => WP_REST_Server::CREATABLE,
+      'callback' => [__CLASS__, 'rest_decidir_pregunta'],
       'permission_callback' => [__CLASS__, 'can_review'],
     ]);
     register_rest_route($ns, '/revision/resumen', [
@@ -347,7 +375,11 @@ class NC_Revision {
         'created_at' => (string) $r['created_at'],
       ];
     }
-    return new WP_REST_Response(['items' => $items, 'examenes' => array_values($examenes), 'es_admin' => NC_Roles::user_is_admin()], 200);
+    $estados = [];
+    foreach (self::estados_preguntas(array_keys($examenes)) as $eid => $preg) {
+      foreach ($preg as $n => $e) $estados[$eid . ':' . $n] = $e;
+    }
+    return new WP_REST_Response(['items' => $items, 'examenes' => array_values($examenes), 'preguntas' => (object) $estados, 'es_admin' => NC_Roles::user_is_admin()], 200);
   }
 
   public static function rest_resumen(WP_REST_Request $req) {
@@ -430,7 +462,7 @@ class NC_Revision {
       $titulo = 'Respuesta a tu pedido de cambio: ' . $ex['nombre'];
       $msg = 'Tu pedido sobre ' . $preg . ' de ' . $ex['nombre'] . ' ' . $verbo . '.';
       if ($estado === 'aceptado') $msg .= ' Tu puntaje se actualiza cuando se vuelvan a publicar los resultados.';
-      if ($respuesta !== '') $msg .= "\n\nRespuesta del docente: " . $respuesta;
+      if ($respuesta !== '') $msg .= "\n\nRevisión del docente: " . $respuesta;
       self::enviar([$user_id], 'cambio_respuesta', $titulo, $msg, $examen_id, (string) apply_filters('nc_ficha_url', home_url('/mi-ficha/')));
     }
   }
@@ -451,5 +483,225 @@ class NC_Revision {
     $ids = array_values(array_filter($ids, function ($id) { return (bool) get_userdata($id); }));
     update_option(self::OPCION_COPIA, $ids, false);
     return new WP_REST_Response(['ok' => true, 'usuarios' => $ids], 200);
+  }
+
+  // ---------------------------------------------------------------- estado de cada pregunta (visible para todos)
+
+  const RESULTADOS = ['mantener', 'otra', 'ninguna', 'varias'];
+
+  private static function lista_letras(array $ops): string {
+    $ops = array_values($ops);
+    if (count($ops) <= 1) return implode('', $ops);
+    return implode(', ', array_slice($ops, 0, -1)) . ' y ' . end($ops);
+  }
+
+  /** Texto de un pedido o resultado: "la correcta es B", "Z: ninguna opción es correcta", "Z: son correctas A y C". */
+  public static function texto_eleccion(string $tipo, array $ops): string {
+    if ($tipo === 'otra') return 'la correcta es ' . implode('', $ops);
+    if ($tipo === 'ninguna') return 'Z: ninguna opción es correcta';
+    if ($tipo === 'varias') return 'Z: son correctas ' . self::lista_letras($ops);
+    if ($tipo === 'mantener') return 'se mantiene la clave';
+    return $tipo;
+  }
+
+  /**
+   * Estado de revisión de cada pregunta con pedidos, para mostrar a alumnos, docentes y administradores.
+   * [examen_id][n] => [
+   *   estado: 'en_revision' (hay pedidos sin decidir, o se decidió un cambio que todavía no se publicó)
+   *         | 'revisado'    (la clave publicada cambió tras la revisión)
+   *         | 'confirmada'  (se revisó y se mantiene la clave),
+   *   pedidos: [{tipo, opciones, cantidad}]   (cada elección distinta que pidieron los alumnos),
+   *   resultado: {tipo, opciones} | null,      (decisión del docente)
+   *   falta_publicar: bool, clave_original, clave_actual ('Z' si está anulada), respuesta, texto
+   * ]
+   */
+  public static function estados_preguntas(array $examen_ids): array {
+    global $wpdb;
+    $ids = array_values(array_unique(array_filter(array_map('intval', $examen_ids))));
+    if (!$ids) return [];
+    self::maybe_upgrade();
+    $in = implode(',', $ids);
+    $pedidos = $wpdb->get_results(
+      "SELECT examen_id, n, tipo, opciones, clave, estado, created_at FROM " . self::t() . " WHERE examen_id IN ($in) ORDER BY created_at, id",
+      ARRAY_A
+    ) ?: [];
+    if (!$pedidos) return [];
+    $dec = [];
+    foreach ((array) $wpdb->get_results("SELECT * FROM " . self::t_preguntas() . " WHERE examen_id IN ($in)", ARRAY_A) as $d) {
+      $dec[(int) $d['examen_id']][(int) $d['n']] = $d;
+    }
+    $items = [];
+    foreach ((array) $wpdb->get_results(
+      "SELECT examen_id, orden_canonico AS n, respuesta_correcta AS clave, anulado FROM {$wpdb->prefix}conducta_examen_items WHERE examen_id IN ($in)",
+      ARRAY_A
+    ) as $i) {
+      $items[(int) $i['examen_id']][(int) $i['n']] = (int) $i['anulado'] === 1 ? 'Z' : strtoupper((string) $i['clave']);
+    }
+
+    $por = [];
+    foreach ($pedidos as $p) $por[(int) $p['examen_id']][(int) $p['n']][] = $p;
+    $out = [];
+    foreach ($por as $eid => $preg) {
+      foreach ($preg as $n => $lista) {
+        $d = $dec[$eid][$n] ?? null;
+        $original = $d ? (string) $d['clave_original'] : (string) $lista[0]['clave'];
+        if ($original === '') $original = 'Z';
+        $actual = $items[$eid][$n] ?? '';
+        $pend = 0;
+        $elecciones = [];
+        foreach ($lista as $p) {
+          if ($p['estado'] === 'pendiente') $pend++;
+          $k = $p['tipo'] . ':' . $p['opciones'];
+          if (!isset($elecciones[$k])) $elecciones[$k] = ['tipo' => $p['tipo'], 'opciones' => array_values(array_filter(explode(',', (string) $p['opciones']))), 'cantidad' => 0];
+          $elecciones[$k]['cantidad']++;
+        }
+        $elecciones = array_values($elecciones);
+        usort($elecciones, function ($a, $b) { return $b['cantidad'] <=> $a['cantidad']; });
+
+        $resultado = $d ? ['tipo' => (string) $d['resultado'], 'opciones' => array_values(array_filter(explode(',', (string) $d['opciones'])))] : null;
+        $publicado = false;
+        if ($resultado) {
+          if ($resultado['tipo'] === 'otra') $publicado = $actual === implode('', $resultado['opciones']);
+          elseif (in_array($resultado['tipo'], ['ninguna', 'varias'], true)) $publicado = $actual === 'Z';
+        }
+        $cambio_sin_decision = !$resultado && $actual !== '' && $actual !== $original;
+
+        if ($pend > 0) $estado = 'en_revision';
+        elseif ($resultado && $resultado['tipo'] === 'mantener') $estado = 'confirmada';
+        elseif ($resultado) $estado = $publicado ? 'revisado' : 'en_revision';
+        elseif ($cambio_sin_decision) $estado = 'revisado';
+        else $estado = 'confirmada';
+
+        $pedido_txt = implode(' · ', array_map(function ($e) {
+          return self::texto_eleccion($e['tipo'], $e['opciones']) . ($e['cantidad'] > 1 ? ' (' . $e['cantidad'] . ' pedidos)' : '');
+        }, $elecciones));
+        if ($estado === 'en_revision') {
+          $texto = 'En revisión. Piden: ' . $pedido_txt . '.';
+          if ($pend === 0 && $resultado) $texto .= ' Decisión: ' . self::texto_eleccion($resultado['tipo'], $resultado['opciones']) . ' (falta publicar la corrección).';
+        } elseif ($estado === 'revisado') {
+          if ($resultado && $resultado['tipo'] !== 'otra') $texto = 'Revisado: ' . self::texto_eleccion($resultado['tipo'], $resultado['opciones']) . '. Antes la clave era ' . $original . '.';
+          elseif ($actual === 'Z') $texto = 'Revisado: anulada (Z). Antes la clave era ' . $original . '.';
+          else $texto = 'Revisado: la clave cambió de ' . $original . ' a ' . $actual . '.';
+        } else {
+          $texto = 'Revisada: se mantiene la clave ' . ($actual !== '' ? $actual : $original) . '. Pedían: ' . $pedido_txt . '.';
+        }
+        $resp = $d ? trim((string) $d['respuesta']) : '';
+        if ($resp !== '' && $estado !== 'en_revision') $texto .= ' Respuesta del docente: ' . $resp;
+
+        $out[$eid][$n] = [
+          'n' => $n,
+          'estado' => $estado,
+          'pedidos' => $elecciones,
+          'pendientes' => $pend,
+          'resultado' => $resultado,
+          'falta_publicar' => $resultado && $resultado['tipo'] !== 'mantener' && !$publicado,
+          'clave_original' => $original,
+          'clave_actual' => $actual,
+          'respuesta' => $resp,
+          'texto' => $texto,
+        ];
+      }
+    }
+    return $out;
+  }
+
+  /**
+   * Decisión del docente sobre una pregunta: mantener la clave, otra clave, Z ninguna correcta o Z varias correctas.
+   * Los pedidos pendientes que piden exactamente eso quedan aceptados; los demás, rechazados. resultado 'reabrir'
+   * borra la decisión y vuelve a poner en pendiente los pedidos de la pregunta.
+   */
+  public static function rest_decidir_pregunta(WP_REST_Request $req) {
+    global $wpdb;
+    self::maybe_upgrade();
+    $p = $req->get_json_params();
+    $p = is_array($p) ? $p : [];
+    $examen_id = (int) ($p['examen_id'] ?? 0);
+    $n = (int) ($p['n'] ?? 0);
+    $resultado = sanitize_key((string) ($p['resultado'] ?? ''));
+    $respuesta = trim(sanitize_textarea_field((string) ($p['respuesta'] ?? '')));
+    $ops = [];
+    foreach ((array) ($p['opciones'] ?? []) as $o) {
+      $o = strtoupper(trim((string) $o));
+      if (in_array($o, NC_Pdp::OPCIONES_RESPUESTA, true) && !in_array($o, $ops, true)) $ops[] = $o;
+    }
+    sort($ops);
+    if ($examen_id <= 0 || $n <= 0) return self::err('Pregunta inválida.');
+    if ($resultado !== 'reabrir' && !in_array($resultado, self::RESULTADOS, true)) return self::err('Elegí una decisión.');
+
+    $t = self::t();
+    $lista = $wpdb->get_results($wpdb->prepare("SELECT * FROM $t WHERE examen_id=%d AND n=%d", $examen_id, $n), ARRAY_A) ?: [];
+    if (!$lista) return self::err('Esta pregunta no tiene pedidos.', 404);
+    $materia_id = (int) $lista[0]['materia_id'];
+    if (!NC_Roles::user_is_admin() && !isset(NC_Rest_Docente::mis_materias()[$materia_id])) return self::err('Sin permiso: no es de tus materias.', 403);
+
+    $tp = self::t_preguntas();
+    if ($resultado === 'reabrir') {
+      $wpdb->query($wpdb->prepare("DELETE FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n));
+      $wpdb->query($wpdb->prepare("UPDATE $t SET estado='pendiente', respuesta='', revisado_por=NULL, revisado_at=NULL WHERE examen_id=%d AND n=%d", $examen_id, $n));
+      return new WP_REST_Response(['ok' => true, 'estado' => self::estados_preguntas([$examen_id])[$examen_id][$n] ?? null], 200);
+    }
+
+    $it = $wpdb->get_row($wpdb->prepare(
+      "SELECT respuesta_correcta, anulado FROM {$wpdb->prefix}conducta_examen_items WHERE examen_id=%d AND orden_canonico=%d",
+      $examen_id, $n
+    ), ARRAY_A);
+    $clave = !$it ? '' : ((int) $it['anulado'] === 1 ? 'Z' : strtoupper((string) $it['respuesta_correcta']));
+    if ($resultado === 'otra') {
+      if (count($ops) !== 1) return self::err('Elegí cuál es la respuesta correcta.');
+      if ($ops[0] === $clave) return self::err($ops[0] . ' ya es la clave publicada; elegí "Mantener la clave".');
+    } elseif ($resultado === 'varias') {
+      if (count($ops) < 2) return self::err('Marcá al menos dos respuestas correctas.');
+    } else {
+      $ops = [];
+    }
+    if ($resultado === 'mantener' && $respuesta === '') return self::err('Escribí por qué se mantiene la clave; los alumnos lo van a ver.');
+
+    $previa = $wpdb->get_row($wpdb->prepare("SELECT clave_original FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n), ARRAY_A);
+    $original = $previa ? (string) $previa['clave_original'] : (string) $lista[0]['clave'];
+    if ($original === '') $original = $clave;
+    $uid = get_current_user_id();
+    $ahora = current_time('mysql');
+    $wpdb->query($wpdb->prepare("DELETE FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n));
+    $wpdb->insert($tp, [
+      'examen_id' => $examen_id,
+      'n' => $n,
+      'materia_id' => $materia_id ?: null,
+      'resultado' => $resultado,
+      'opciones' => implode(',', $ops),
+      'clave_original' => $original,
+      'respuesta' => $respuesta,
+      'decidido_por' => $uid,
+      'decidido_at' => $ahora,
+    ]);
+
+    $aceptados = [];
+    $rechazados = [];
+    foreach ($lista as $r) {
+      if ($r['estado'] !== 'pendiente') continue;
+      $coincide = $resultado !== 'mantener' && $r['tipo'] === $resultado
+        && ($resultado === 'ninguna' || (string) $r['opciones'] === implode(',', $ops));
+      if ($coincide) $aceptados[] = $r; else $rechazados[] = $r;
+    }
+    $txt_res = 'Decisión: ' . self::texto_eleccion($resultado, $ops) . ($resultado === 'mantener' ? ' ' . $clave : '') . '.';
+    $resp_final = trim($txt_res . ($respuesta !== '' ? ' ' . $respuesta : ''));
+    foreach (['aceptado' => $aceptados, 'rechazado' => $rechazados] as $estado => $rows) {
+      if (!$rows) continue;
+      $in = implode(',', array_map(function ($r) { return (int) $r['id']; }, $rows));
+      $wpdb->query($wpdb->prepare(
+        "UPDATE $t SET estado=%s, respuesta=%s, revisado_por=%d, revisado_at=%s WHERE id IN ($in)",
+        $estado, $resp_final, $uid, $ahora
+      ));
+      try {
+        self::avisar_alumnos($rows, $estado, $resp_final);
+      } catch (Throwable $e) {
+        error_log('[NC] revision avisar_alumnos: ' . $e->getMessage());
+      }
+    }
+    return new WP_REST_Response([
+      'ok' => true,
+      'aceptados' => count($aceptados),
+      'rechazados' => count($rechazados),
+      'estado' => self::estados_preguntas([$examen_id])[$examen_id][$n] ?? null,
+    ], 200);
   }
 }

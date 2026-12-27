@@ -2624,6 +2624,8 @@ class NC_Pdp {
       'cortes' => self::linea_de_cortes($alumno_id, $informes),
       'puntajes' => $academico['puntajes'],
       'preguntas' => self::preguntas_alumno($alumno_id, array_column($academico['puntajes'], 'examen_id')),
+      // En revisión / Revisado / Revisada, por examen y número de pregunta: lo ven todos los alumnos del examen.
+      'revisiones' => class_exists('NC_Revision') ? (object) array_map(function ($x) { return (object) $x; }, NC_Revision::estados_preguntas(array_column($academico['puntajes'], 'examen_id'))) : (object) [],
       'asistencias' => $academico['asistencias'],
       'materias' => $academico['materias'],
     ];
