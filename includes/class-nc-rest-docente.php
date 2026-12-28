@@ -6,12 +6,14 @@ if (!defined('ABSPATH')) exit;
  *
  * Regla (decisión de dirección): cada docente ve los resultados de TODOS los alumnos que rindieron
  * el examen (de cualquier aula), pero solo en las materias que dicta (tabla conducta_materia_docentes).
- * Los administradores ven todas las materias.
+ * Los administradores ven todas las materias, y además el resultado general del examen ("Todas las materias").
  *
  * Rutas:
  *   GET /docente/examenes                       exámenes publicados con al menos una de mis materias
  *   GET /docente/examenes/(?P<id>\d+)?materia_id=N
  *        alumnos (puntaje, puesto y respuesta marcada en cada pregunta de la materia), resumen, por aula, análisis de preguntas, temas
+ *   GET /docente/examenes/(?P<id>\d+)?materia_id=todas   (solo administradores) lo mismo para el examen completo:
+ *        puntaje = total, puesto = puesto general, y además el puntaje de cada alumno en cada materia
  *
  * Además cierra el acceso de no administradores a los datos crudos de exámenes publicados desde
  * nw-sys en las rutas generales de /examenes (ver filtro_rutas_generales).
@@ -105,46 +107,56 @@ class NC_Rest_Docente {
         'puntos_maximos' => (float) $r['puntos_maximos'],
       ];
     }
-    return new WP_REST_Response(['items' => array_values($ex)], 200);
+    return new WP_REST_Response(['items' => array_values($ex), 'puede_ver_todas' => NC_Roles::user_is_admin()], 200);
   }
 
   public static function get_examen(WP_REST_Request $req) {
     global $wpdb;
     $examen_id = (int) $req['id'];
-    $materia_id = (int) $req->get_param('materia_id');
+    // "Todas las materias": resultado general del examen, solo para administradores.
+    $todas = (string) $req->get_param('materia_id') === 'todas';
+    $materia_id = $todas ? 0 : (int) $req->get_param('materia_id');
     $mias = self::mis_materias();
-    if (!isset($mias[$materia_id])) return self::err('No tiene asignada esa materia.', 403);
+    if ($todas) {
+      if (!NC_Roles::user_is_admin()) return self::err('Solo los administradores ven todas las materias.', 403);
+    } elseif (!isset($mias[$materia_id])) {
+      return self::err('No tiene asignada esa materia.', 403);
+    }
     $ex = $wpdb->get_row($wpdb->prepare(
-      "SELECT e.id, e.nombre, e.fecha, em.puntos_maximos FROM " . self::t('examenes') . " e
-       INNER JOIN " . self::t('examen_materias') . " em ON em.examen_id=e.id AND em.materia_id=%d
-       WHERE e.id=%d AND e.activo=1 AND e.publicado_at IS NOT NULL",
-      $materia_id, $examen_id
+      "SELECT e.id, e.nombre, e.fecha, SUM(em.puntos_maximos) AS puntos_maximos FROM " . self::t('examenes') . " e
+       INNER JOIN " . self::t('examen_materias') . " em ON em.examen_id=e.id AND (%d=0 OR em.materia_id=%d)
+       WHERE e.id=%d AND e.activo=1 AND e.publicado_at IS NOT NULL
+       GROUP BY e.id, e.nombre, e.fecha",
+      $materia_id, $materia_id, $examen_id
     ), ARRAY_A);
     if (!$ex) return self::err('Examen no encontrado o sin esa materia.', 404);
 
-    // Alumnos: todos los que rindieron (tienen resultado), con su puntaje en la materia
+    // Alumnos: todos los que rindieron (tienen resultado), con su puntaje en la materia (o el total del examen)
     $t_aul = NC_DB::table_grupos();
     $alumnos = $wpdb->get_results($wpdb->prepare(
-      "SELECT a.id AS alumno_id, a.apellidos, a.nombres, a.ci, r.aula_id, au.nombre AS aula,
-              COALESCE(p.puntaje, 0) AS puntaje
+      "SELECT a.id AS alumno_id, a.apellidos, a.nombres, a.ci, r.aula_id, au.nombre AS aula, r.puesto AS puesto_general,
+              " . ($todas ? 'r.total' : 'COALESCE(p.puntaje, 0)') . " AS puntaje
        FROM " . self::t('examen_resultados') . " r
        INNER JOIN " . self::t('alumnos') . " a ON a.id=r.alumno_id
        LEFT JOIN $t_aul au ON au.id=r.aula_id
        LEFT JOIN " . self::t('examen_puntajes') . " p
               ON p.examen_id=r.examen_id AND p.alumno_id=r.alumno_id AND p.materia_id=%d AND p.tema_id IS NULL
        WHERE r.examen_id=%d
-       ORDER BY puntaje DESC, a.apellidos, a.nombres",
+       ORDER BY puntaje DESC, " . ($todas ? 'r.puesto, ' : '') . "a.apellidos, a.nombres",
       $materia_id, $examen_id
     ), ARRAY_A) ?: [];
-    // Puesto en la materia: empatados comparten puesto (1, 2, 2, 4)
+    // Puesto en la materia: empatados comparten puesto (1, 2, 2, 4).
+    // En el resultado general vale el puesto guardado (el mismo que ve el alumno en Mi ficha).
     $prev = null; $puesto = 0;
     foreach ($alumnos as $i => &$a) {
       $a['puntaje'] = (float) $a['puntaje'];
       if ($prev === null || $a['puntaje'] < $prev) { $puesto = $i + 1; $prev = $a['puntaje']; }
-      $a['puesto'] = $puesto;
+      $a['puesto'] = ($todas && $a['puesto_general'] !== null) ? (int) $a['puesto_general'] : $puesto;
       $a['alumno_id'] = (int) $a['alumno_id'];
+      unset($a['puesto_general']);
     }
     unset($a);
+    $materias = $todas ? self::materias_del_examen($examen_id, $alumnos) : [];
 
     $puntajes = array_column($alumnos, 'puntaje');
     $n = count($puntajes);
@@ -165,9 +177,9 @@ class NC_Rest_Docente {
 
     // Preguntas de la materia: clave, tema, estadísticas y elección de cada opción (contada aquí)
     $items = $wpdb->get_results($wpdb->prepare(
-      "SELECT id, orden_canonico AS n, respuesta_correcta AS clave, anulado, tema, stats
-       FROM " . self::t('examen_items') . " WHERE examen_id=%d AND materia_id=%d ORDER BY orden_canonico",
-      $examen_id, $materia_id
+      "SELECT id, orden_canonico AS n, materia_id, respuesta_correcta AS clave, anulado, tema, stats
+       FROM " . self::t('examen_items') . " WHERE examen_id=%d AND (%d=0 OR materia_id=%d) ORDER BY orden_canonico",
+      $examen_id, $materia_id, $materia_id
     ), ARRAY_A) ?: [];
     $conteo = [];
     $marcas = [];
@@ -203,6 +215,7 @@ class NC_Rest_Docente {
       $it['alerta'] = $stats['alerta'] ?? null;
       $it['anulado'] = (int) $it['anulado'] === 1;
       $it['n'] = (int) $it['n'];
+      $it['materia_id'] = (int) $it['materia_id'];
       unset($it['stats'], $it['id']);
       if ($it['tema'] && $it['aciertos'] !== null) $temas[$it['tema']][] = $it['aciertos'];
     }
@@ -234,7 +247,8 @@ class NC_Rest_Docente {
 
     return new WP_REST_Response([
       'examen' => ['id' => (int) $ex['id'], 'nombre' => $ex['nombre'], 'fecha' => $ex['fecha']],
-      'materia' => ['id' => $materia_id, 'nombre' => $mias[$materia_id]],
+      'materia' => $todas ? ['id' => 'todas', 'nombre' => 'Todas las materias'] : ['id' => $materia_id, 'nombre' => $mias[$materia_id]],
+      'materias' => $materias, // solo en "Todas las materias"
       'resumen' => $resumen,
       'aulas' => $aulas,
       'alumnos' => $alumnos,
@@ -243,6 +257,52 @@ class NC_Rest_Docente {
       // Estado de revisión de las preguntas con pedidos de cambio (n => {estado, texto, ...}), ver NC_Revision.
       'revisiones' => (object) (class_exists('NC_Revision') ? (NC_Revision::estados_preguntas([$examen_id])[$examen_id] ?? []) : []),
     ], 200);
+  }
+
+  /**
+   * Materias del examen en el orden de sus preguntas, con promedio, máximo y mínimo.
+   * Agrega a cada alumno 'por_materia' = [materia_id => puntaje].
+   */
+  private static function materias_del_examen(int $examen_id, array &$alumnos): array {
+    global $wpdb;
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT em.materia_id, m.nombre, em.puntos_maximos, MIN(i.orden_canonico) AS primera, COUNT(i.id) AS preguntas
+       FROM " . self::t('examen_materias') . " em
+       LEFT JOIN " . self::t('materias') . " m ON m.id=em.materia_id
+       LEFT JOIN " . self::t('examen_items') . " i ON i.examen_id=em.examen_id AND i.materia_id=em.materia_id
+       WHERE em.examen_id=%d
+       GROUP BY em.materia_id, m.nombre, em.puntos_maximos
+       ORDER BY (MIN(i.orden_canonico) IS NULL), MIN(i.orden_canonico), em.materia_id",
+      $examen_id
+    ), ARRAY_A) ?: [];
+    $puntajes = [];
+    foreach ((array) $wpdb->get_results($wpdb->prepare(
+      "SELECT alumno_id, materia_id, puntaje FROM " . self::t('examen_puntajes') . "
+       WHERE examen_id=%d AND materia_id IS NOT NULL AND tema_id IS NULL",
+      $examen_id
+    ), ARRAY_A) as $p) {
+      $puntajes[(int) $p['alumno_id']][(int) $p['materia_id']] = (float) $p['puntaje'];
+    }
+    foreach ($alumnos as &$a) {
+      $a['por_materia'] = [];
+      foreach ($rows as $r) $a['por_materia'][(int) $r['materia_id']] = $puntajes[$a['alumno_id']][(int) $r['materia_id']] ?? 0.0;
+    }
+    unset($a);
+    $out = [];
+    foreach ($rows as $r) {
+      $mid = (int) $r['materia_id'];
+      $v = array_map(static function ($a) use ($mid) { return $a['por_materia'][$mid]; }, $alumnos);
+      $out[] = [
+        'id' => $mid,
+        'nombre' => (string) ($r['nombre'] ?? ''),
+        'preguntas' => (int) $r['preguntas'],
+        'puntos_maximos' => (float) $r['puntos_maximos'],
+        'media' => $v ? round(array_sum($v) / count($v), 2) : null,
+        'max' => $v ? max($v) : null,
+        'min' => $v ? min($v) : null,
+      ];
+    }
+    return $out;
   }
 
   /** ¿El examen fue publicado desde nw-sys (tiene origen)? */
