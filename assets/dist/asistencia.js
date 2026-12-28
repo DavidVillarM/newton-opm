@@ -340,7 +340,6 @@
     { id: 'reportes', label: 'Reportes' },
     { id: 'reporte-periodo', label: 'Reporte de periodo' },
     { id: 'lista-alumnos', label: 'Lista de alumnos' },
-    { id: 'materias', label: 'Materias' },
   ];
 
   function setActiveSub(id) {
@@ -372,13 +371,8 @@
     try { sessionStorage.setItem('nc_asistencia_active_sub', id); } catch (_) { /* ignore */ }
   }
 
-  async function render(view, opts) {
-    opts = opts || {};
-    viewEl = view;
-    viewEl.innerHTML = '';
-    if (window.NC_AppState) window.NC_AppState.persistRoute({ mainTab: 'asistencia-main' });
-    await getPermissions();
-
+  /** Estilos del módulo (también los usa Administrador > Materias). */
+  function ensureStyles() {
     if (!document.getElementById('nc-asistencia-styles')) {
       const style = el('style', { id: 'nc-asistencia-styles' }, `
         .nc-asistencia-wrap { padding: 0 8px; box-sizing: border-box; }
@@ -474,13 +468,22 @@
       `);
       document.head.appendChild(style);
     }
+  }
+
+  async function render(view, opts) {
+    opts = opts || {};
+    viewEl = view;
+    viewEl.innerHTML = '';
+    if (window.NC_AppState) window.NC_AppState.persistRoute({ mainTab: 'asistencia-main' });
+    await getPermissions();
+
+    ensureStyles();
 
     subTabBtns = [];
     const wrap = el('div', { class: 'nc-asistencia-wrap' });
     const subTabs = el('div', { class: 'nc-tabs nc-asistencia-subtabs' });
-    const isAdmin = !!(permissionsCache && permissionsCache.is_admin);
     const canViewReportesAsistencia = !!(permissionsCache && permissionsCache.can_view_reportes_asistencia);
-    const tabsToShow = SUB_TABS.filter(t => (t.id !== 'materias' || isAdmin) && ((t.id !== 'reportes' && t.id !== 'reporte-periodo') || canViewReportesAsistencia));
+    const tabsToShow = SUB_TABS.filter(t => (t.id !== 'reportes' && t.id !== 'reporte-periodo') || canViewReportesAsistencia);
     tabsToShow.forEach(t => {
       const b = el('button', { class: 'nc-tab', 'data-sub': t.id }, t.label);
       b.onclick = () => { setActiveSub(t.id); renderSub(t.id); };
@@ -530,7 +533,6 @@
     if (id === 'reportes') return renderReportes();
     if (id === 'reporte-periodo') return renderReportePeriodo();
     if (id === 'lista-alumnos') return renderListaAlumnos();
-    if (id === 'materias') return renderMaterias();
   }
 
   // ---------- Dashboard ----------
@@ -4575,7 +4577,18 @@
     });
   }
 
-  // ---------- Materias ----------
+  // ---------- Materias (Administrador > Materias) ----------
+  async function renderMateriasAdmin(view) {
+    viewEl = view;
+    viewEl.innerHTML = '';
+    contentEl = el('div', { class: 'nc-asistencia-content' });
+    viewEl.appendChild(contentEl);
+    subTabBtns = [];
+    activeSubId = 'materias';
+    ensureStyles();
+    await renderMaterias();
+  }
+
   async function renderMaterias() {
     contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
     let materias = [], usuarios = [];
@@ -4584,6 +4597,7 @@
       materias = (matRes && matRes.items) ? matRes.items : [];
       usuarios = (usrRes && usrRes.items) ? usrRes.items : [];
     } catch (_) {}
+    if (!isActiveSub('materias')) return;
     contentEl.innerHTML = `
       <div class="nc-card" style="background:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1)">
         <h3 style="margin:0 0 20px;font-size:24px;color:#333;border-bottom:3px solid #2e7d32;padding-bottom:12px">Materias y Docentes</h3>
@@ -4636,7 +4650,7 @@
       try {
         await api('/materias', { method: 'POST', body: JSON.stringify({ nombre }) });
         contentEl.querySelector('#nc-asis-mat-nombre').value = '';
-        renderSub('materias');
+        renderMaterias();
       } catch (e) {
         alert('Error: ' + e.message);
       }
@@ -4676,7 +4690,7 @@
       const items = (res && res.items) ? res.items : [];
       td.innerHTML = items.length ? items.map(d => `
         <span data-docente-user-id="${d.user_id}" style="display:inline-flex;align-items:center;margin:4px 6px 4px 0;padding:8px 12px;background:linear-gradient(135deg,#e3f2fd 0%,#bbdefb 100%);border:1px solid #90caf9;border-radius:20px;font-size:13px;font-weight:500;color:#1976d2;box-shadow:0 1px 3px rgba(0,0,0,0.1)">
-          👤 ${escapeHtml(d.display_name || '')}
+          <a href="${escapeHtml(window.location.pathname + window.location.search)}#docente-${Number(d.user_id)}" target="_blank" rel="noopener" title="Ver perfil del docente" style="color:inherit;text-decoration:underline">👤 ${escapeHtml(d.display_name || ('Usuario ' + d.user_id))}</a>
           <button type="button" data-remove-doc="${materiaId}" data-user-id="${d.user_id}" 
                   style="margin-left:8px;cursor:pointer;background:transparent;border:none;color:#d32f2f;font-size:18px;font-weight:bold;padding:0;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;transition:background 0.2s"
                   onmouseover="this.style.background='#ffebee'" onmouseout="this.style.background='transparent'"
@@ -7607,5 +7621,5 @@
     },
   });
 
-  window.NC_Asistencia = { render, switchSub, openEditarSesionModal, openModalAlumno };
+  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno };
 })();

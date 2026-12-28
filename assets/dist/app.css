@@ -596,6 +596,7 @@ body.opm-app-page #wpadminbar ~ * {
 }
 
 .opm-user {
+  text-decoration: none;
   display: flex;
   align-items: center;
   gap: 10px;

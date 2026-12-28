@@ -1555,7 +1555,6 @@
         { label: 'Reportes', asistenciaSub: 'reportes', perm: 'reportesAsis' },
         { label: 'Reporte de periodo', asistenciaSub: 'reporte-periodo', perm: 'reportesAsis' },
         { label: 'Lista de alumnos', asistenciaSub: 'lista-alumnos' },
-        { label: 'Materias', asistenciaSub: 'materias', perm: 'admin' },
       ],
     },
     {
@@ -1571,6 +1570,7 @@
     },
     { id: 'resultados-main', label: 'Resultados', icon: 'puntajes' },
     { id: 'calendario-main', label: 'Calendario', icon: 'asistencia' },
+    { id: 'perfil-main', label: 'Mi perfil', icon: 'conducta' },
     {
       id: 'reportes-main', label: 'Reportes', icon: 'reportes',
       children: [
@@ -1598,6 +1598,7 @@
         { label: 'Cursos', screen: 'cursos', perm: 'courses' },
         { label: 'Grupos', screen: 'aulas', perm: 'aulas' },
         { label: 'Facultades / Carreras', screen: 'facultades', perm: 'facultades' },
+        { label: 'Materias', screen: 'materias', perm: 'admin' },
         { label: 'Docentes', screen: 'docentes', perm: 'students' },
       ],
     },
@@ -1690,7 +1691,7 @@
         <button type="button" class="opm-icon-btn" id="opm-notif-btn" aria-label="Notificaciones"><span class="opm-bell-icon" aria-hidden="true"></span></button>
         <div class="opm-notif-panel">No hay notificaciones nuevas.</div>
       </div>
-      <div class="opm-user">
+      <a class="opm-user" id="opm-user-link" href="#" title="Mi perfil">
         ${opmAvatarUrl
           ? `<img src="${escapeAttr(opmAvatarUrl)}" alt="" />`
           : `<span class="opm-avatar-fallback">${escapeHtml(opmInitial)}</span>`}
@@ -1698,7 +1699,7 @@
           <span class="opm-user-hello">Hola, ${escapeHtml(opmHelloName)}</span>
           ${opmRoleLabel ? `<span class="opm-user-role">${escapeHtml(opmRoleLabel)}</span>` : ''}
         </div>
-      </div>
+      </a>
     </div>
   `);
 
@@ -1742,6 +1743,9 @@
     document.addEventListener('click', () => notifWrap.classList.remove('is-open'));
   }
 
+  const userLink = header.querySelector('#opm-user-link');
+  if (userLink) userLink.onclick = (e) => { e.preventDefault(); openTab('perfil-main'); };
+
   const searchForm = header.querySelector('#opm-search-form');
   if (searchForm) {
     searchForm.onsubmit = (e) => {
@@ -1759,6 +1763,8 @@
     if (!userPermissions.isAdmin() && !userPermissions.canReviewExamenes()) tabsToHide.push('puntajes-main');
     if (!userPermissions.isAdmin()) tabsToHide.push('pdp-main');
     if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) tabsToHide.push('resultados-main');
+    // Administradores: entran a su perfil desde su nombre, arriba a la derecha.
+    if (userPermissions.isAdmin()) tabsToHide.push('perfil-main');
     if (!userPermissions.canManageStudents() && !userPermissions.canManageCourses() && !userPermissions.canManageAulas() && !userPermissions.canManageFacultades()) {
       tabsToHide.push('admin-main');
     }
@@ -1796,8 +1802,18 @@
   }
   window.NC_actualizarPendientesRevision = actualizarPendientesRevision;
 
+  /** Perfil de un docente por enlace (.../opm/#docente-12), p. ej. desde la tabla de Materias. */
+  function docenteIdFromHash() {
+    const m = /^#docente-(\d+)$/.exec(window.location.hash);
+    return m ? Number(m[1]) : 0;
+  }
+
   function setActiveTab(id, extras = {}) {
     extras = extras || {};
+    // Al salir del perfil abierto por enlace, quitar el # para que recargar no vuelva a él.
+    if (!extras.docenteId && docenteIdFromHash()) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
     document.querySelectorAll('.opm-nav-group').forEach(g => {
       const isCurrent = g.dataset.tab === id;
       const hasSub = !!g.querySelector('.opm-nav-sub');
@@ -1928,6 +1944,7 @@
     cursos: 'admin-main',
     aulas: 'admin-main',
     facultades: 'admin-main',
+    materias: 'admin-main',
     docentes: 'admin-main',
     'reportes-fecha': 'reportes-main',
     'lista-grupos': 'reportes-main',
@@ -1949,6 +1966,7 @@
       cursos: renderCursosCrud,
       aulas: renderAulasCrud,
       facultades: renderFacultadesCarrerasCrud,
+      materias: renderMateriasAdmin,
       docentes: renderDocentes,
       'reportes-fecha': renderReportesFecha,
       'lista-grupos': renderListaGrupos,
@@ -2005,6 +2023,7 @@
       asistenciaSub: asisSub,
       examenesSub: examSub,
       pdpSub: pdpSub,
+      docenteId: opts.docenteId,
     });
     await loadBase(false);
 
@@ -2071,6 +2090,8 @@
       setActiveTab('resultados-main', {});
     }
 
+    if (id === 'perfil-main') await renderPerfilDocente(opts.docenteId || Number(NC_APP.currentUserId));
+
     if (id === 'calendario-main') {
       if (window.NC_Calendario && typeof window.NC_Calendario.render === 'function') {
         await window.NC_Calendario.render(view);
@@ -2103,7 +2124,7 @@
     }
 
     if (id === 'admin-main' || route.mainTab === 'admin-main') {
-      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursos', 'aulas', 'facultades', 'docentes'];
+      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursos', 'aulas', 'facultades', 'materias', 'docentes'];
       let screen = (route.screen && adminScreens.includes(route.screen)) ? route.screen : null;
       if (!screen) {
         const group = document.querySelector('.opm-nav-group[data-tab="admin-main"]');
@@ -2400,7 +2421,7 @@
     if (dashGoPuntajes) dashGoPuntajes.onclick = () => openTab('puntajes-main');
     if (dashGoReportes) dashGoReportes.onclick = () => openTab('reportes-main');
     if (dashGoAdmin) dashGoAdmin.onclick = () => openTab('puntajes-main', { examenesSub: 'cargar' });
-    if (dashGoMaterias) dashGoMaterias.onclick = () => openTab('asistencia-main', { asistenciaSub: 'materias' });
+    if (dashGoMaterias) dashGoMaterias.onclick = () => openTab('admin-main', { screen: 'materias' });
     const dashGoRevisar = document.getElementById('nc_dash_go_revisar');
     if (dashGoRevisar) {
       dashGoRevisar.onclick = () => openTab('puntajes-main', { examenesSub: 'revisar' });
@@ -6974,6 +6995,51 @@
     }
   }
 
+  function renderMateriasAdmin() {
+    if (!userPermissions.isAdmin() || !window.NC_Asistencia || typeof window.NC_Asistencia.renderMaterias !== 'function') {
+      view.innerHTML = '<div class="nc-card"><p>Materias no disponible.</p></div>';
+      return;
+    }
+    window.NC_Asistencia.renderMaterias(view);
+  }
+
+  /** Perfil del docente: asignaturas que enseña y cursos de cada una. Propio, o de cualquiera para administradores. */
+  async function renderPerfilDocente(docenteId) {
+    view.innerHTML = '';
+    const card = el('div', { class: 'nc-card' }, '<p>Cargando...</p>');
+    view.appendChild(card);
+    let p;
+    try {
+      p = await api('/docentes/' + Number(docenteId) + '/perfil');
+    } catch (e) {
+      card.innerHTML = '<p style="color:#b00">' + escapeHtml(e.message) + '</p>';
+      return;
+    }
+    const d = p.docente;
+    const materias = p.materias || [];
+    const propio = Number(d.id) === Number(NC_APP.currentUserId);
+    const sinCurso = materias.some(m => !m.cursos.length);
+    card.innerHTML = `
+      <p style="margin:0 0 4px;font-size:13px;opacity:.7">${propio ? 'Mi perfil' : 'Perfil del docente'}</p>
+      <h3 style="margin:0 0 4px">${escapeHtml(d.nombre)}</h3>
+      <p style="margin:0 0 18px;font-size:14px;opacity:.8">${escapeHtml([d.rol, d.email].filter(Boolean).join(' · '))}</p>
+      <h4 style="margin:0 0 8px">Asignaturas que enseña (${materias.length})</h4>
+      ${materias.length ? `
+        <div style="overflow:auto">
+          <table class="nc-table" style="width:100%">
+            <thead><tr><th>Asignatura</th><th>Curso</th></tr></thead>
+            <tbody>${materias.map(m => `
+              <tr>
+                <td style="font-weight:600">${escapeHtml(m.nombre)}</td>
+                <td>${m.cursos.length ? m.cursos.map(c => escapeHtml(c.nombre)).join('<br>') : '<span style="opacity:.6">Sin curso asignado</span>'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>` : '<p style="opacity:.8">Sin asignaturas asignadas.</p>'}
+      ${sinCurso && userPermissions.isAdmin() ? '<p style="margin:12px 0 0;font-size:13px;opacity:.7">Los cursos de cada asignatura se definen en Administrador > Asignación masiva > Materias por curso.</p>' : ''}
+    `;
+  }
+
   function renderDocentes() {
     view.innerHTML = '';
     const card = el('div', { class: 'nc-card' });
@@ -7104,7 +7170,10 @@
     bootTab = 'puntajes-main';
     bootExamSub = 'revisar';
   }
+  const bootDocente = docenteIdFromHash();
+  if (bootDocente) bootTab = 'perfil-main';
   window.addEventListener('hashchange', () => {
+    if (docenteIdFromHash()) openTab('perfil-main', { docenteId: docenteIdFromHash(), skipPersist: true });
     if (window.location.hash === '#revisar-examenes' && userPermissions.canReviewExamenes()) openTab('puntajes-main', { examenesSub: 'revisar' });
   });
   if (!userPermissions.isAdmin() && !(userPermissions.permissions && userPermissions.permissions.is_docente_or_oficina)) hiddenTabs.push('resultados-main');
@@ -7119,6 +7188,7 @@
     asistenciaSub: bootState.asistenciaSub,
     examenesSub: bootExamSub,
     pdpSub: bootState.pdpSub,
+    docenteId: bootDocente || undefined,
   });
 
   if (window.NC_AppState) {
