@@ -559,6 +559,14 @@ class NC_Rest_Asistencia {
       ],
     ]);
 
+    register_rest_route($ns, '/docentes/(?P<id>\d+)/perfil', [
+      [
+        'methods'             => WP_REST_Server::READABLE,
+        'callback'            => [__CLASS__, 'get_docente_perfil'],
+        'permission_callback' => [__CLASS__, 'can_view_docente_perfil'],
+      ],
+    ]);
+
     // -------- Exportación reportes asistencia --------
     register_rest_route($ns, '/asistencia/export/csv', [
       [
@@ -4425,6 +4433,54 @@ class NC_Rest_Asistencia {
 
     $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params), ARRAY_A);
     return self::ok(['items' => $rows ?: []]);
+  }
+
+  /** Perfil de docente: el propio, o el de cualquiera para administradores. */
+  public static function can_view_docente_perfil(WP_REST_Request $req): bool {
+    if (!self::can_access()) return false;
+    return NC_Roles::user_is_admin() || (int) $req['id'] === get_current_user_id();
+  }
+
+  /**
+   * GET /docentes/:id/perfil — datos del docente, materias activas que dicta y cursos activos de cada una
+   * (conducta_curso_materias: los cursos son de la materia, no de cada docente).
+   */
+  public static function get_docente_perfil(WP_REST_Request $req) {
+    global $wpdb;
+    $id = (int) $req['id'];
+    $user = get_userdata($id);
+    if (!$user) return self::err('Docente no encontrado.', 404);
+
+    $p = $wpdb->prefix . 'conducta_';
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT m.id, m.nombre, c.id AS curso_id, c.nombre AS curso_nombre
+       FROM {$p}materia_docentes md
+       INNER JOIN {$p}materias m ON m.id = md.materia_id AND m.activo = 1
+       LEFT JOIN {$p}curso_materias cm ON cm.materia_id = m.id
+       LEFT JOIN {$p}cursos c ON c.id = cm.curso_id AND c.activo = 1
+       WHERE md.user_id = %d AND md.activo = 1
+       ORDER BY m.nombre, m.id, c.nombre",
+      $id
+    ), ARRAY_A);
+    $materias = [];
+    foreach ((array) $rows as $r) {
+      $mid = (int) $r['id'];
+      if (!isset($materias[$mid])) $materias[$mid] = ['id' => $mid, 'nombre' => $r['nombre'], 'cursos' => []];
+      if ($r['curso_id'] !== null) $materias[$mid]['cursos'][] = ['id' => (int) $r['curso_id'], 'nombre' => $r['curso_nombre']];
+    }
+    // Otros usuarios (p. ej. alumnos) no tienen perfil de docente.
+    if (!$materias && $id !== get_current_user_id() && !in_array('docente', (array) $user->roles, true)) {
+      return self::err('Docente no encontrado.', 404);
+    }
+    return self::ok([
+      'docente' => [
+        'id' => $id,
+        'nombre' => $user->display_name,
+        'email' => $user->user_email,
+        'rol' => NC_Shortcode::role_label_for_user($user),
+      ],
+      'materias' => array_values($materias),
+    ]);
   }
 
   /** Crea nuevo usuario con rol docente (solo roles admin) */
