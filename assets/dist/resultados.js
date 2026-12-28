@@ -260,7 +260,7 @@
       </div>
       <div style="overflow:auto"><table class="nc-table" style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr>${cols.map(([c, t]) => `<th style="${TH}" data-col="${c}">${t}${flecha(c)}</th>`).join('')}
-          ${d.items.map(i => { const r = rev(i.n); return `<th style="${TD};text-align:center;white-space:nowrap${r ? ';' + REV_BORDE[r.estado] : ''}" title="${i.anulado ? 'Anulada' : 'Clave ' + esc(i.clave)}${i.tema ? ' · ' + esc(i.tema) : ''}${r ? ' · ' + esc(r.texto) : ''}">${i.n}<br><span style="font-weight:400;color:#15803d">${i.anulado ? (r ? 'Z' : '—') : esc(i.clave)}</span>${r ? '<br>' + revTag(r) : ''}</th>`; }).join('')}</tr></thead>
+          ${d.items.map(i => { const r = rev(i.n); return `<th style="${TD};text-align:center;white-space:nowrap${r ? ';' + REV_BORDE[r.estado] : ''}" title="${i.anulado ? 'Anulada' : 'Clave ' + esc(i.clave)}${i.tema ? ' · ' + esc(i.tema) : ''}${r ? ' · ' + esc(r.texto) : ''}">${i.n}<br><span style="font-weight:400;color:#15803d">${i.anulado ? (r ? (r.resultado && r.resultado.tipo === 'varias' ? esc(r.resultado.opciones.join('/')) : 'Z') : '—') : esc(i.clave)}</span>${r ? '<br>' + revTag(r) : ''}</th>`; }).join('')}</tr></thead>
         <tbody>${lista.map(a => `<tr><td style="${TD};text-align:right">${a.puesto}</td><td style="${TD}">${esc(a.apellidos)}</td>
           <td style="${TD}">${esc(a.nombres)}</td><td style="${TD}">${esc(a.ci)}</td><td style="${TD}">${esc(a.aula || '')}</td>
           <td style="${TD};text-align:right"><b>${fmt(a.puntaje)}</b></td><td style="${TD};text-align:right">${a.aciertos == null ? '' : a.aciertos + '/' + d.items.length}</td>

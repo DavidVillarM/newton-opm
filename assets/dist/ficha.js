@@ -485,6 +485,11 @@
     const revisiones = data.revisiones || {};
     const REV_TXT = { en_revision: 'En revisión', revisado: 'Revisado', confirmada: 'Revisada' };
     function revDe(examenId, n) { return (revisiones[examenId] || {})[n] || null; }
+    // Clave que se muestra en una pregunta anulada por revisión: las correctas (p. ej. A/C) si eran varias, o Z.
+    function claveRev(rev) {
+      const r = rev && rev.resultado;
+      return r && r.tipo === 'varias' && r.opciones && r.opciones.length ? r.opciones.join('/') : 'Z';
+    }
     // Respuesta marcada en cada pregunta, con los colores de "Resultados de mi materia":
     // verde correcta, rojo incorrecta, gris en blanco o anulada.
     function abrirPreguntas(g, soloMateria) {
@@ -508,7 +513,7 @@
             + (q.anulado ? ' · anulada (cuenta para todos)' : ' · correcta ' + q.clave) + (rev ? ' · ' + rev.texto : '');
           return '<div class="nf-q' + (rev ? ' rev-' + rev.estado : '') + '" title="' + esc(titulo) + '"><span class="nf-q-n">' + q.n + '</span>'
             + '<b class="nf-q-m ' + estado + '">' + (q.marcada === '-' ? '–' : esc(q.marcada)) + '</b>'
-            + '<span class="nf-q-c">' + (q.anulado ? (rev ? 'Z' : '—') : esc(q.clave)) + '</span>'
+            + '<span class="nf-q-c">' + (q.anulado ? (rev ? esc(claveRev(rev)) : '—') : esc(q.clave)) + '</span>'
             + (rev ? '<span class="nf-q-rev ' + rev.estado + '">' + (rev.estado === 'en_revision' ? 'rev.' : (rev.estado === 'revisado' ? 'rvdo' : 'ok')) + '</span>' : '') + '</div>';
         }).join('');
         return '<div class="nf-q-bloque"><div class="nf-q-h"><strong>' + esc(m) + '</strong><span>' + ok + ' / ' + qs.length + ' correctas</span></div>'
