@@ -3,6 +3,7 @@
 
   // "Resultados de mi materia" (docentes): exámenes publicados desde nw-sys.
   // Datos: GET /docente/examenes y /docente/examenes/{id}?materia_id=N (ver class-nc-rest-docente.php).
+  // Administradores: materia_id=todas da el resultado general del examen ("Todas las materias").
 
   const API = (String(window.NC_APP && window.NC_APP.apiUrl || '').startsWith('http'))
     ? String(window.NC_APP.apiUrl || '').replace(/\/$/, '')
@@ -49,7 +50,7 @@
       rs.map(r => `<li><b>Pregunta ${r.n}</b> ${revTag(r)} ${esc(r.texto.replace(/^(En revisión|Revisado|Revisada)[.:]\s*/, ''))}</li>`).join('')}</ul>`;
   }
 
-  let estado = { examenes: [], datos: null, orden: { col: 'puesto', asc: true }, aula: '' };
+  let estado = { examenes: [], verTodas: false, datos: null, orden: { col: 'puesto', asc: true }, aula: '' };
 
   async function render(container) {
     if (!container) return;
@@ -58,6 +59,7 @@
     try {
       const r = await api('/docente/examenes');
       estado.examenes = r.items || [];
+      estado.verTodas = !!r.puede_ver_todas;
     } catch (e) {
       container.innerHTML = '<div class="nc-card"><p style="color:#b00">' + esc(e.message) + '</p></div>';
       return;
@@ -96,19 +98,26 @@
     }
     function llenarMaterias() {
       const ex = estado.examenes.find(e => String(e.id) === selEx.value);
-      selMat.innerHTML = (ex ? ex.materias : []).map(m => `<option value="${m.materia_id}">${esc(m.nombre)}</option>`).join('');
+      selMat.innerHTML = (ex ? ex.materias : []).map(m => `<option value="${m.materia_id}">${esc(m.nombre)}</option>`).join('')
+        + (ex && estado.verTodas ? '<option value="todas">Todas las materias</option>' : '');
     }
     async function cargar() {
       body.innerHTML = '<p>Cargando…</p>';
       try {
         estado.datos = await api('/docente/examenes/' + selEx.value + '?materia_id=' + selMat.value);
         estado.aula = '';
+        if (/^m\d+$/.test(estado.orden.col)) estado.orden = { col: 'puesto', asc: true };
         dibujar(body);
       } catch (e) {
         body.innerHTML = '<p style="color:#b00">' + esc(e.message) + '</p>';
       }
     }
-    selEx.onchange = () => { llenarMaterias(); cargar(); };
+    selEx.onchange = () => {
+      const todas = selMat.value === 'todas';
+      llenarMaterias();
+      if (todas && estado.verTodas) selMat.value = 'todas';
+      cargar();
+    };
     selMat.onchange = cargar;
     if (selCiclo) selCiclo.onchange = () => { llenarExamenes(); llenarMaterias(); cargar(); };
     llenarExamenes();
@@ -116,12 +125,17 @@
     await cargar();
   }
 
+  // "Todas las materias": una columna por materia (m<ID>) con el puntaje del alumno en ella.
+  const materiasDe = d => d.materias || [];
+  const valor = (a, col) => (/^m\d+$/.test(col) ? (a.por_materia || {})[col.slice(1)] : a[col]);
+  const nombreMateria = (d, id) => (materiasDe(d).find(m => m.id === id) || {}).nombre || '';
+
   function alumnosVisibles() {
     const d = estado.datos;
     let a = d.alumnos.filter(x => !estado.aula || (x.aula || 'Sin aula') === estado.aula);
     const { col, asc } = estado.orden;
     a = a.slice().sort((x, y) => {
-      const vx = x[col], vy = y[col];
+      const vx = valor(x, col), vy = valor(y, col);
       const c = (typeof vx === 'number' && typeof vy === 'number') ? vx - vy : String(vx || '').localeCompare(String(vy || ''), 'es');
       return asc ? c : -c;
     });
@@ -214,11 +228,12 @@
   function descargarExcel() {
     const d = estado.datos;
     const fijas = ['Puesto', 'Apellidos', 'Nombres', 'CI', 'Aula', 'Puntaje', 'Máximo', 'Aciertos', 'Errores', 'En blanco'];
-    const enc = fijas.concat(d.items.map(i => 'P' + i.n + (i.anulado ? ' (anulada)' : ' (' + i.clave + ')'))).map(v => ({ v, s: 1 }));
+    const mats = materiasDe(d);
+    const enc = fijas.concat(mats.map(m => m.nombre + ' (de ' + fmt(m.puntos_maximos) + ')'), d.items.map(i => 'P' + i.n + (i.anulado ? ' (anulada)' : ' (' + i.clave + ')'))).map(v => ({ v, s: 1 }));
     const filas = [enc];
     alumnosVisibles().forEach(a => filas.push([a.puesto, a.apellidos, a.nombres, a.ci, a.aula || '', a.puntaje, d.resumen.puntos_maximos,
-      a.aciertos, a.errores, a.blancos].concat(d.items.map((it, k) => { const m = marca(a, k, it); return { v: m.c, s: m.estilo }; }))));
-    const anchos = [7, 22, 22, 11, 16, 9, 9, 9, 9, 10].concat(d.items.map(() => 9));
+      a.aciertos, a.errores, a.blancos].concat(mats.map(m => valor(a, 'm' + m.id)), d.items.map((it, k) => { const m = marca(a, k, it); return { v: m.c, s: m.estilo }; }))));
+    const anchos = [7, 22, 22, 11, 16, 9, 9, 9, 9, 10].concat(mats.map(() => 16), d.items.map(() => 9));
     const blob = xlsx(filas, anchos, 3);
     const el = document.createElement('a');
     el.href = URL.createObjectURL(blob);
@@ -232,7 +247,16 @@
     const r = d.resumen;
     const aulas = d.aulas.map(a => a.aula);
     const lista = alumnosVisibles();
-    const cols = [['puesto', 'Puesto'], ['apellidos', 'Apellidos'], ['nombres', 'Nombres'], ['ci', 'CI'], ['aula', 'Aula'], ['puntaje', 'Puntaje'], ['aciertos', 'Aciertos']];
+    const mats = materiasDe(d);
+    const todas = d.materia.id === 'todas';
+    const cols = [['puesto', 'Puesto'], ['apellidos', 'Apellidos'], ['nombres', 'Nombres'], ['ci', 'CI'], ['aula', 'Aula'], ['puntaje', 'Puntaje'], ['aciertos', 'Aciertos']]
+      .concat(mats.map(m => ['m' + m.id, m.nombre]));
+    // Tramos de preguntas seguidas de la misma materia, para el encabezado de "Todas las materias".
+    const tramos = [];
+    if (todas) d.items.forEach(i => {
+      const u = tramos[tramos.length - 1];
+      if (u && u.id === i.materia_id) u.n++; else tramos.push({ id: i.materia_id, n: 1 });
+    });
     const COLOR = { 2: 'background:#dcfce7;color:#166534', 3: 'background:#fee2e2;color:#991b1b', 4: 'background:#f3f4f6;color:#6b7280' };
     const flecha = c => (estado.orden.col === c ? (estado.orden.asc ? ' ▲' : ' ▼') : '');
     const alertas = d.items.filter(i => i.alerta);
@@ -243,6 +267,12 @@
         <thead><tr><th style="${TD}">Aula</th><th style="${TD}">Alumnos</th><th style="${TD}">Promedio</th></tr></thead>
         <tbody>${d.aulas.map(a => `<tr><td style="${TD}">${esc(a.aula)}</td><td style="${TD};text-align:right">${a.n}</td><td style="${TD};text-align:right">${fmt(a.media)}</td></tr>`).join('')}</tbody>
       </table>
+      ${mats.length ? `<h4 style="margin:12px 0 6px">Por materia</h4>
+      <table class="nc-table" style="border-collapse:collapse;font-size:13px;margin-bottom:16px">
+        <thead><tr><th style="${TD}">Materia</th><th style="${TD}">Preguntas</th><th style="${TD}">Promedio</th><th style="${TD}">De</th><th style="${TD}">%</th><th style="${TD}">Máximo</th><th style="${TD}">Mínimo</th></tr></thead>
+        <tbody>${mats.map(m => `<tr><td style="${TD}">${esc(m.nombre)}</td>${[m.preguntas, fmt(m.media), fmt(m.puntos_maximos),
+          pct(m.media == null || !m.puntos_maximos ? null : m.media / m.puntos_maximos), fmt(m.max), fmt(m.min)].map(v => `<td style="${TD};text-align:right">${v}</td>`).join('')}</tr>`).join('')}</tbody>
+      </table>` : ''}
       ${d.temas.length ? `<h4 style="margin:12px 0 6px">Temas con menos aciertos</h4>
       <table class="nc-table" style="border-collapse:collapse;font-size:13px;margin-bottom:16px">
         <thead><tr><th style="${TD}">Tema</th><th style="${TD}">Preguntas</th><th style="${TD}">Aciertos</th></tr></thead>
@@ -259,23 +289,25 @@
           <span style="${COLOR[4]};padding:1px 6px">– en blanco / anulada</span> · * = marcó más de una</span>
       </div>
       <div style="overflow:auto"><table class="nc-table" style="width:100%;border-collapse:collapse;font-size:13px">
-        <thead><tr>${cols.map(([c, t]) => `<th style="${TH}" data-col="${c}">${t}${flecha(c)}</th>`).join('')}
+        <thead>${todas ? `<tr><th style="${TD}" colspan="${cols.length}"></th>${tramos.map(t => `<th style="${TD};text-align:center" colspan="${t.n}">${esc(nombreMateria(d, t.id))}</th>`).join('')}</tr>` : ''}
+          <tr>${cols.map(([c, t]) => `<th style="${TH}" data-col="${c}">${t}${flecha(c)}</th>`).join('')}
           ${d.items.map(i => { const r = rev(i.n); return `<th style="${TD};text-align:center;white-space:nowrap${r ? ';' + REV_BORDE[r.estado] : ''}" title="${i.anulado ? 'Anulada' : 'Clave ' + esc(i.clave)}${i.tema ? ' · ' + esc(i.tema) : ''}${r ? ' · ' + esc(r.texto) : ''}">${i.n}<br><span style="font-weight:400;color:#15803d">${i.anulado ? (r ? (r.resultado && r.resultado.tipo === 'varias' ? esc(r.resultado.opciones.join('/')) : 'Z') : '—') : esc(i.clave)}</span>${r ? '<br>' + revTag(r) : ''}</th>`; }).join('')}</tr></thead>
         <tbody>${lista.map(a => `<tr><td style="${TD};text-align:right">${a.puesto}</td><td style="${TD}">${esc(a.apellidos)}</td>
           <td style="${TD}">${esc(a.nombres)}</td><td style="${TD}">${esc(a.ci)}</td><td style="${TD}">${esc(a.aula || '')}</td>
           <td style="${TD};text-align:right"><b>${fmt(a.puntaje)}</b></td><td style="${TD};text-align:right">${a.aciertos == null ? '' : a.aciertos + '/' + d.items.length}</td>
+          ${mats.map(m => `<td style="${TD};text-align:right">${fmt(valor(a, 'm' + m.id))}</td>`).join('')}
           ${d.items.map((it, k) => { const m = marca(a, k, it); return `<td style="${TD};text-align:center;${COLOR[m.estilo]}">${m.c === '-' ? '–' : esc(m.c)}</td>`; }).join('')}</tr>`).join('')}</tbody>
       </table></div>
       ${revLista()}
       <h4 style="margin:16px 0 6px">Análisis de preguntas${alertas.length ? ` <span style="color:#c2410c;font-weight:400">(${alertas.length} para revisar)</span>` : ''}</h4>
       <div style="overflow:auto"><table class="nc-table" style="width:100%;border-collapse:collapse;font-size:12px">
-        <thead><tr><th style="${TD}">N°</th><th style="${TD}">Tema</th><th style="${TD}">Clave</th><th style="${TD}">Aciertos</th>
+        <thead><tr><th style="${TD}">N°</th>${todas ? `<th style="${TD}">Materia</th>` : ''}<th style="${TD}">Tema</th><th style="${TD}">Clave</th><th style="${TD}">Aciertos</th>
           <th style="${TD}">A</th><th style="${TD}">B</th><th style="${TD}">C</th><th style="${TD}">D</th><th style="${TD}">En blanco</th><th style="${TD}">Observación</th></tr></thead>
         <tbody>${d.items.map(i => {
           const op = k => { const v = i.opciones[k]; const ok = k === i.clave; return `<td style="${TD};text-align:right${ok ? ';font-weight:700;color:#15803d' : ''}">${pct(v || 0)}</td>`; };
           const r = rev(i.n);
           const obs = (r ? r.texto + ' ' : '') + (i.anulado ? 'Anulada (punto para todos)' : (ALERTAS[i.alerta] || ''));
-          return `<tr style="${i.alerta ? 'background:#fff7ed' : ''}"><td style="${TD};text-align:right">${i.n}</td><td style="${TD}">${esc(i.tema || '')}</td>
+          return `<tr style="${i.alerta ? 'background:#fff7ed' : ''}"><td style="${TD};text-align:right">${i.n}</td>${todas ? `<td style="${TD}">${esc(nombreMateria(d, i.materia_id))}</td>` : ''}<td style="${TD}">${esc(i.tema || '')}</td>
             <td style="${TD};text-align:center">${i.anulado ? '—' : esc(i.clave)}</td><td style="${TD};text-align:right">${pct(i.aciertos)}</td>
             ${op('A')}${op('B')}${op('C')}${op('D')}<td style="${TD};text-align:right">${pct(i.opciones['-'] || 0)}</td><td style="${TD}">${esc(obs)}</td></tr>`;
         }).join('')}</tbody>
@@ -285,7 +317,7 @@
     body.querySelectorAll('th[data-col]').forEach(th => {
       th.onclick = () => {
         const c = th.dataset.col;
-        estado.orden = { col: c, asc: estado.orden.col === c ? !estado.orden.asc : (c !== 'puntaje' && c !== 'aciertos') };
+        estado.orden = { col: c, asc: estado.orden.col === c ? !estado.orden.asc : (c !== 'puntaje' && c !== 'aciertos' && !/^m\d+$/.test(c)) };
         dibujar(body);
       };
     });
