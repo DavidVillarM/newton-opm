@@ -22,6 +22,8 @@ if (!defined('ABSPATH')) exit;
  *   GET  /revision/pedidos?estado=pendiente|aceptado|rechazado|resueltos|todos&examen_id=N
  *   POST /revision/pedidos/decidir   {ids:[..], estado:'aceptado'|'rechazado'|'pendiente', respuesta:''}
  *   GET  /revision/resumen           {pendientes:N}
+ *   GET  /revision/claves?origen_id=X[&origen=nwsys]  (admin; lo usa nw-sys) claves decididas por pregunta
+ *   POST /revision/preguntas/decidir {examen_id, n, resultado: mantener|otra|ninguna|varias|reabrir, opciones, respuesta}
  *   GET  /revision/config            (admin) usuarios en copia + candidatos
  *   POST /revision/config            (admin) {usuarios:[user_id,..]}
  */
@@ -129,6 +131,12 @@ class NC_Revision {
       'methods' => WP_REST_Server::CREATABLE,
       'callback' => [__CLASS__, 'rest_decidir_pregunta'],
       'permission_callback' => [__CLASS__, 'can_review'],
+    ]);
+    // Para nw-sys: claves decididas en Revisar exámenes, para corregir su clave y volver a corregir.
+    register_rest_route($ns, '/revision/claves', [
+      'methods' => WP_REST_Server::READABLE,
+      'callback' => [__CLASS__, 'rest_claves'],
+      'permission_callback' => [__CLASS__, 'can_admin'],
     ]);
     register_rest_route($ns, '/revision/resumen', [
       'methods' => WP_REST_Server::READABLE,
@@ -838,5 +846,54 @@ class NC_Revision {
       $tot += $r['alumnos'];
     }
     return $tot;
+  }
+
+  /**
+   * GET /revision/claves?origen_id=X: decisiones de un examen publicado desde nw-sys, para que nw-sys actualice
+   * su clave y vuelva a corregir. clave = letra en minúscula o 'z' (anulada), como en nw-sys.
+   */
+  public static function rest_claves(WP_REST_Request $req) {
+    global $wpdb;
+    self::maybe_upgrade();
+    $origen_id = (string) $req->get_param('origen_id');
+    $origen = sanitize_key((string) ($req->get_param('origen') ?: 'nwsys'));
+    if (!preg_match('/^[A-Za-z0-9_.:-]{1,64}$/', $origen_id)) return self::err('origen_id inválido.');
+    $ex = $wpdb->get_row($wpdb->prepare(
+      "SELECT id, nombre, fecha FROM {$wpdb->prefix}conducta_examenes WHERE origen=%s AND origen_id=%s",
+      $origen, $origen_id
+    ), ARRAY_A);
+    if (!$ex) return self::err('Ese examen no está publicado en el OPM.', 404);
+    $eid = (int) $ex['id'];
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT d.n, d.resultado, d.opciones, d.clave_original, d.respuesta, d.decidido_at, u.display_name AS revisor
+       FROM " . self::t_preguntas() . " d LEFT JOIN {$wpdb->users} u ON u.ID=d.decidido_por
+       WHERE d.examen_id=%d ORDER BY d.n",
+      $eid
+    ), ARRAY_A) ?: [];
+    $pend = [];
+    foreach ((array) $wpdb->get_results($wpdb->prepare(
+      "SELECT n, COUNT(*) c FROM " . self::t() . " WHERE examen_id=%d AND estado='pendiente' GROUP BY n", $eid
+    ), ARRAY_A) as $r) $pend[(int) $r['n']] = (int) $r['c'];
+    $out = [];
+    foreach ($rows as $r) {
+      $ops = array_values(array_filter(explode(',', (string) $r['opciones'])));
+      $out[] = [
+        'n' => (int) $r['n'],
+        'clave' => strtolower(self::clave_de_resultado((string) $r['resultado'], $ops, (string) $r['clave_original'])),
+        'resultado' => (string) $r['resultado'],
+        'opciones' => $ops,
+        'clave_original' => strtolower((string) $r['clave_original']),
+        'texto' => self::texto_eleccion((string) $r['resultado'], $ops),
+        'respuesta' => (string) $r['respuesta'],
+        'revisor' => (string) $r['revisor'],
+        'decidido_at' => (string) $r['decidido_at'],
+      ];
+    }
+    return new WP_REST_Response([
+      'examen_id' => $eid,
+      'nombre' => (string) $ex['nombre'],
+      'claves' => $out,
+      'pendientes' => array_sum($pend),
+    ], 200);
   }
 }
