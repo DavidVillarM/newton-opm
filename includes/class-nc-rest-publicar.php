@@ -382,6 +382,8 @@ class NC_Rest_Publicar {
     error_log(sprintf('[NC_Publicar] examen %d (%s:%s) publicado por usuario %d: %d alumnos, %d ítems, %d rechazados',
       $examen_id, $d['origen'], $d['origen_id'], $user_id, count($d['alumnos']), count($d['items']), count($rechazados)));
     $resumen['examen_id'] = $examen_id;
+    // Las decisiones de Revisar exámenes (otra clave, Z) siguen valiendo aunque nw-sys no traiga la clave corregida.
+    $resumen['revisiones_aplicadas'] = class_exists('NC_Revision') ? NC_Revision::aplicar_decisiones($examen_id) : 0;
     $resumen['notificados'] = null;
     if ($d['notificar'] && class_exists('NC_Notificaciones')) {
       $ya_publicado = $existente && !empty($existente['publicado_at']);

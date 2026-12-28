@@ -33,7 +33,7 @@ class NC_Revision {
   const COPIA_LOGIN_INICIAL = 'christianucedo';
 
   public static function schema_version(): string {
-    return '1.1.0';
+    return '1.2.0';
   }
 
   /** Decisión por pregunta (una por examen y número de pregunta; el número no cambia al volver a publicar). */
@@ -53,6 +53,15 @@ class NC_Revision {
     if (version_compare($stored, self::schema_version(), '>=')) return;
     self::ensure_schema();
     update_option('nc_revision_schema_version', self::schema_version(), false);
+    // 1.2.0: las decisiones se aplican a los puntajes al guardarlas; aplicar las que ya estaban guardadas.
+    if (version_compare($stored, '1.2.0', '<') && version_compare($stored, '1.1.0', '>=')) {
+      global $wpdb;
+      try {
+        foreach ((array) $wpdb->get_col("SELECT DISTINCT examen_id FROM " . self::t_preguntas()) as $eid) self::aplicar_decisiones((int) $eid);
+      } catch (Throwable $e) {
+        error_log('[NC] revision 1.2.0 aplicar_decisiones: ' . $e->getMessage());
+      }
+    }
   }
 
   public static function ensure_schema(): void {
@@ -461,7 +470,7 @@ class NC_Revision {
       $verbo = $estado === 'aceptado' ? (count($ns) === 1 ? 'fue aceptado' : 'fueron aceptados') : (count($ns) === 1 ? 'fue rechazado' : 'fueron rechazados');
       $titulo = 'Respuesta a tu pedido de cambio: ' . $ex['nombre'];
       $msg = 'Tu pedido sobre ' . $preg . ' de ' . $ex['nombre'] . ' ' . $verbo . '.';
-      if ($estado === 'aceptado') $msg .= ' Tu puntaje se actualiza cuando se vuelvan a publicar los resultados.';
+      if ($estado === 'aceptado') $msg .= ' Tu puntaje ya está actualizado en Mi ficha.';
       if ($respuesta !== '') $msg .= "\n\nRevisión del docente: " . $respuesta;
       self::enviar([$user_id], 'cambio_respuesta', $titulo, $msg, $examen_id, (string) apply_filters('nc_ficha_url', home_url('/mi-ficha/')));
     }
@@ -635,7 +644,10 @@ class NC_Revision {
     if (!NC_Roles::user_is_admin() && !isset(NC_Rest_Docente::mis_materias()[$materia_id])) return self::err('Sin permiso: no es de tus materias.', 403);
 
     $tp = self::t_preguntas();
+    $previa = $wpdb->get_row($wpdb->prepare("SELECT clave_original FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n), ARRAY_A);
     if ($resultado === 'reabrir') {
+      // Vuelve la pregunta a la clave que tenía antes de la revisión (y los puntajes con ella).
+      if ($previa && (string) $previa['clave_original'] !== '') self::aplicar_clave($examen_id, $n, (string) $previa['clave_original']);
       $wpdb->query($wpdb->prepare("DELETE FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n));
       $wpdb->query($wpdb->prepare("UPDATE $t SET estado='pendiente', respuesta='', revisado_por=NULL, revisado_at=NULL WHERE examen_id=%d AND n=%d", $examen_id, $n));
       return new WP_REST_Response(['ok' => true, 'estado' => self::estados_preguntas([$examen_id])[$examen_id][$n] ?? null], 200);
@@ -646,9 +658,11 @@ class NC_Revision {
       $examen_id, $n
     ), ARRAY_A);
     $clave = !$it ? '' : ((int) $it['anulado'] === 1 ? 'Z' : strtoupper((string) $it['respuesta_correcta']));
+    $original = $previa ? (string) $previa['clave_original'] : (string) $lista[0]['clave'];
+    if ($original === '') $original = $clave;
     if ($resultado === 'otra') {
       if (count($ops) !== 1) return self::err('Elegí cuál es la respuesta correcta.');
-      if ($ops[0] === $clave) return self::err($ops[0] . ' ya es la clave publicada; elegí "Mantener la clave".');
+      if ($ops[0] === $original) return self::err($ops[0] . ' ya era la clave; elegí "Mantener la clave".');
     } elseif ($resultado === 'varias') {
       if (count($ops) < 2) return self::err('Marcá al menos dos respuestas correctas.');
     } else {
@@ -656,9 +670,6 @@ class NC_Revision {
     }
     if ($resultado === 'mantener' && $respuesta === '') return self::err('Escribí por qué se mantiene la clave; los alumnos lo van a ver.');
 
-    $previa = $wpdb->get_row($wpdb->prepare("SELECT clave_original FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n), ARRAY_A);
-    $original = $previa ? (string) $previa['clave_original'] : (string) $lista[0]['clave'];
-    if ($original === '') $original = $clave;
     $uid = get_current_user_id();
     $ahora = current_time('mysql');
     $wpdb->query($wpdb->prepare("DELETE FROM $tp WHERE examen_id=%d AND n=%d", $examen_id, $n));
@@ -673,6 +684,8 @@ class NC_Revision {
       'decidido_por' => $uid,
       'decidido_at' => $ahora,
     ]);
+    // La decisión se aplica ya en el OPM: clave del ítem, acierto de cada alumno, puntaje por materia, total y puesto.
+    $cambio = self::aplicar_clave($examen_id, $n, self::clave_de_resultado($resultado, $ops, $original));
 
     $aceptados = [];
     $rechazados = [];
@@ -682,7 +695,7 @@ class NC_Revision {
         && ($resultado === 'ninguna' || (string) $r['opciones'] === implode(',', $ops));
       if ($coincide) $aceptados[] = $r; else $rechazados[] = $r;
     }
-    $txt_res = 'Decisión: ' . self::texto_eleccion($resultado, $ops) . ($resultado === 'mantener' ? ' ' . $clave : '') . '.';
+    $txt_res = 'Decisión: ' . self::texto_eleccion($resultado, $ops) . ($resultado === 'mantener' ? ' ' . $original : '') . '.';
     $resp_final = trim($txt_res . ($respuesta !== '' ? ' ' . $respuesta : ''));
     foreach (['aceptado' => $aceptados, 'rechazado' => $rechazados] as $estado => $rows) {
       if (!$rows) continue;
@@ -701,7 +714,129 @@ class NC_Revision {
       'ok' => true,
       'aceptados' => count($aceptados),
       'rechazados' => count($rechazados),
+      'alumnos_con_cambio' => $cambio['alumnos'],
       'estado' => self::estados_preguntas([$examen_id])[$examen_id][$n] ?? null,
     ], 200);
+  }
+
+  // ---------------------------------------------------------------- aplicar la decisión a los puntajes
+
+  /** Clave que queda publicada según la decisión: una letra, o 'Z' (anulada: punto para todos). */
+  public static function clave_de_resultado(string $resultado, array $ops, string $original): string {
+    if ($resultado === 'otra' && count($ops) === 1) return (string) $ops[0];
+    if ($resultado === 'ninguna' || $resultado === 'varias') return 'Z';
+    return $original;
+  }
+
+  /**
+   * Puntos que usó nw-sys en este examen (acierto, anulado, error, blanco), leídos de las respuestas publicadas.
+   * nw-sys los manda al publicar pero no se guardan aparte; si falta algún caso se usa el valor por defecto.
+   */
+  private static function puntos_examen(int $examen_id): array {
+    global $wpdb;
+    $pts = ['acierto' => 1.0, 'anulado' => 1.0, 'error' => 0.0, 'blanco' => 0.0];
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT CASE WHEN i.anulado=1 THEN 'anulado'
+                   WHEN r.respuesta_alumno IS NULL OR r.respuesta_alumno='' THEN 'blanco'
+                   WHEN r.es_correcta=1 THEN 'acierto' ELSE 'error' END AS caso,
+              MAX(r.puntos_obtenidos) AS p
+       FROM {$wpdb->prefix}conducta_examen_respuestas r
+       INNER JOIN {$wpdb->prefix}conducta_examen_items i ON i.id=r.item_id
+       WHERE r.examen_id=%d
+       GROUP BY caso",
+      $examen_id
+    ), ARRAY_A) ?: [];
+    foreach ($rows as $r) if (isset($pts[$r['caso']]) && $r['p'] !== null) $pts[$r['caso']] = (float) $r['p'];
+    return $pts;
+  }
+
+  /**
+   * Deja la pregunta n del examen con la clave $clave (letra o 'Z' = anulada) y recalcula, para cada alumno, el
+   * acierto y los puntos de esa pregunta; el puntaje de su materia y su total cambian en la diferencia, y se
+   * recalculan los puestos. Es idempotente: aplicarla otra vez (o después de publicar de nuevo desde nw-sys con la
+   * clave ya corregida) no suma nada, porque solo cuenta la diferencia con lo que ya está guardado.
+   * @return array{alumnos:int}
+   */
+  public static function aplicar_clave(int $examen_id, int $n, string $clave): array {
+    global $wpdb;
+    $clave = strtoupper(trim($clave));
+    if ($clave === '') return ['alumnos' => 0];
+    $t_it = $wpdb->prefix . 'conducta_examen_items';
+    $t_r = $wpdb->prefix . 'conducta_examen_respuestas';
+    $t_p = $wpdb->prefix . 'conducta_examen_puntajes';
+    $t_res = $wpdb->prefix . 'conducta_examen_resultados';
+    $it = $wpdb->get_row($wpdb->prepare(
+      "SELECT id, materia_id, respuesta_correcta, anulado FROM $t_it WHERE examen_id=%d AND orden_canonico=%d",
+      $examen_id, $n
+    ), ARRAY_A);
+    if (!$it) return ['alumnos' => 0];
+    $pts = self::puntos_examen($examen_id);
+    $anular = $clave === 'Z';
+    $wpdb->update($t_it, ['respuesta_correcta' => $anular ? 'Z' : $clave, 'anulado' => $anular ? 1 : 0], ['id' => (int) $it['id']]);
+
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT id, alumno_id, respuesta_alumno, es_correcta, puntos_obtenidos FROM $t_r WHERE examen_id=%d AND item_id=%d",
+      $examen_id, (int) $it['id']
+    ), ARRAY_A) ?: [];
+    $cambiados = 0;
+    foreach ($rows as $r) {
+      $m = strtoupper((string) $r['respuesta_alumno']);
+      if ($anular) { $ok = 1; $p = $pts['anulado']; }
+      elseif ($m === '') { $ok = 0; $p = $pts['blanco']; }
+      elseif ($m === $clave) { $ok = 1; $p = $pts['acierto']; }
+      else { $ok = 0; $p = $pts['error']; }
+      $delta = round($p - (float) $r['puntos_obtenidos'], 4);
+      if ($ok === (int) $r['es_correcta'] && abs($delta) < 0.0001) continue;
+      $wpdb->update($t_r, ['es_correcta' => $ok, 'puntos_obtenidos' => $p], ['id' => (int) $r['id']]);
+      if (abs($delta) >= 0.0001) {
+        $aid = (int) $r['alumno_id'];
+        if ((int) $it['materia_id'] > 0) {
+          $wpdb->query($wpdb->prepare(
+            "UPDATE $t_p SET puntaje=puntaje+%f WHERE examen_id=%d AND alumno_id=%d AND materia_id=%d",
+            $delta, $examen_id, $aid, (int) $it['materia_id']
+          ));
+        }
+        $wpdb->query($wpdb->prepare(
+          "UPDATE $t_res SET total=total+%f WHERE examen_id=%d AND alumno_id=%d",
+          $delta, $examen_id, $aid
+        ));
+        $cambiados++;
+      }
+    }
+    if ($cambiados) self::recalcular_puestos($examen_id);
+    return ['alumnos' => $cambiados];
+  }
+
+  /** Puesto por total (1, 2, 2, 4…), como lo calcula nw-sys. */
+  private static function recalcular_puestos(int $examen_id): void {
+    global $wpdb;
+    $t_res = $wpdb->prefix . 'conducta_examen_resultados';
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT id, total FROM $t_res WHERE examen_id=%d ORDER BY total DESC, id", $examen_id), ARRAY_A) ?: [];
+    $puesto = 0;
+    $prev = null;
+    foreach ($rows as $i => $r) {
+      $tot = round((float) $r['total'], 4);
+      if ($prev === null || $tot < $prev) $puesto = $i + 1;
+      $prev = $tot;
+      $wpdb->update($t_res, ['puesto' => $puesto], ['id' => (int) $r['id']]);
+    }
+  }
+
+  /**
+   * Vuelve a aplicar las decisiones de revisión de un examen. Se llama después de publicar desde nw-sys, que
+   * reemplaza ítems y puntajes: si nw-sys ya trae la clave corregida no cambia nada; si no, la decisión vuelve a valer.
+   */
+  public static function aplicar_decisiones(int $examen_id): int {
+    global $wpdb;
+    self::maybe_upgrade();
+    $rows = $wpdb->get_results($wpdb->prepare("SELECT n, resultado, opciones, clave_original FROM " . self::t_preguntas() . " WHERE examen_id=%d", $examen_id), ARRAY_A) ?: [];
+    $tot = 0;
+    foreach ($rows as $d) {
+      if ($d['resultado'] === 'mantener') continue; // la clave queda como la publica nw-sys
+      $ops = array_values(array_filter(explode(',', (string) $d['opciones'])));
+      $r = self::aplicar_clave($examen_id, (int) $d['n'], self::clave_de_resultado((string) $d['resultado'], $ops, (string) $d['clave_original']));
+      $tot += $r['alumnos'];
+    }
+    return $tot;
   }
 }

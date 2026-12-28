@@ -60,7 +60,8 @@
         <h3 style="margin:0 0 6px">Revisar exámenes</h3>
         <p style="margin:0 0 12px;opacity:.8">Pedidos de cambio que hicieron los alumnos desde Mi ficha, pregunta por pregunta.
           Cada pregunta con pedidos aparece como "En revisión" para alumnos y docentes hasta que se decide.
-          Un cambio de clave no cambia los puntajes acá: se corrige en nw-sys y se vuelve a publicar, y entonces la pregunta pasa a "Revisado".</p>
+          Al guardar un cambio de clave (otra letra o Z), la pregunta pasa a "Revisado" y los puntajes, totales y puestos se recalculan enseguida.
+          Si después se vuelve a publicar desde nw-sys, la decisión se vuelve a aplicar sin sumar dos veces.</p>
         <div class="nc-row nc-row-wrap" style="gap:12px;align-items:flex-end;margin-bottom:12px">
           <div class="nc-field"><label>Estado</label>
             <select id="nc-rev-estado">
@@ -188,7 +189,7 @@
           <span data-msg style="align-self:center"></span>
         </div>
         <p style="margin:6px 0 0;font-size:12px;opacity:.75">Los pedidos que piden exactamente lo decidido quedan aceptados y los demás rechazados; cada alumno recibe el aviso.
-          Un cambio de clave se ve como "Revisado" cuando se corrige en nw-sys y se vuelve a publicar.</p>
+          Otra clave o Z recalcula enseguida los puntajes de todos los alumnos del examen; Reabrir los vuelve a la clave anterior.</p>
       </fieldset>`;
     const msg = box.querySelector('[data-msg]');
     const txt = box.querySelector('textarea');
