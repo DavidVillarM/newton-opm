@@ -815,18 +815,31 @@ class NC_Revision {
     return ['alumnos' => $cambiados];
   }
 
-  /** Puesto por total (1, 2, 2, 4…), como lo calcula nw-sys. */
+  /**
+   * Recalcula puestos por total. Respeta cómo los publicó nw-sys: si había puestos compartidos, los empatados
+   * comparten (1, 2, 2, 4); si no (modo "como la macro de Excel"), los empatados se ordenan por su puesto anterior
+   * y los puestos siguen siendo únicos (1, 2, 3, 4).
+   */
   private static function recalcular_puestos(int $examen_id): void {
     global $wpdb;
     $t_res = $wpdb->prefix . 'conducta_examen_resultados';
-    $rows = $wpdb->get_results($wpdb->prepare("SELECT id, total FROM $t_res WHERE examen_id=%d ORDER BY total DESC, id", $examen_id), ARRAY_A) ?: [];
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT id, total, puesto FROM $t_res WHERE examen_id=%d ORDER BY total DESC, (puesto IS NULL), puesto, id", $examen_id
+    ), ARRAY_A) ?: [];
+    $vistos = [];
+    $compartido = false;
+    foreach ($rows as $r) {
+      if ($r['puesto'] === null) continue;
+      if (isset($vistos[$r['puesto']])) { $compartido = true; break; }
+      $vistos[$r['puesto']] = true;
+    }
     $puesto = 0;
     $prev = null;
     foreach ($rows as $i => $r) {
       $tot = round((float) $r['total'], 4);
-      if ($prev === null || $tot < $prev) $puesto = $i + 1;
+      if (!$compartido || $prev === null || $tot < $prev) $puesto = $i + 1;
       $prev = $tot;
-      $wpdb->update($t_res, ['puesto' => $puesto], ['id' => (int) $r['id']]);
+      if ((int) $r['puesto'] !== $puesto) $wpdb->update($t_res, ['puesto' => $puesto], ['id' => (int) $r['id']]);
     }
   }
 
