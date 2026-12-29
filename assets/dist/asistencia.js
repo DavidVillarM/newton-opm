@@ -7643,5 +7643,5 @@
     },
   });
 
-  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno };
+  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno, createMultiCheckSelect };
 })();

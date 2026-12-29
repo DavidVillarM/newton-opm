@@ -904,6 +904,9 @@ class NC_Rest {
     if ($curso_id) { $where .= ' AND a.curso_id=%d'; $params[] = $curso_id; }
     if ($facultad_id) { $where .= ' AND a.facultad_id=%d'; $params[] = $facultad_id; }
     if ($carrera_id) { $where .= ' AND a.carrera_id=%d'; $params[] = $carrera_id; }
+    // curso_ids=1,2: grupos de esos cursos, y los que no tienen un curso activo (p. ej. Kappa) pero sí alumnos de ellos.
+    $curso_ids = NC_Rest_Asistencia::int_ids_param($req, 'curso_ids');
+    if ($curso_ids) $where .= ' AND ' . NC_Rest_Asistencia::sql_grupo_en_cursos('a', $curso_ids);
     $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
     if ($mis_cursos !== null) {
       $mis_grupos = NC_Rest_Asistencia::sql_grupo_en_cursos('a', $mis_cursos);
@@ -1360,9 +1363,14 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
 
     $where = 'a.activo=1';
     $params = [];
-    // mis_cursos=1 (Conducta individual): un docente ve solo a los alumnos de sus cursos.
-    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
-    if ($mis_cursos !== null) $where .= ' AND ' . NC_Rest_Asistencia::sql_alumno_en_cursos($mis_cursos);
+    // Varios cursos y grupos: curso_ids=1,2 (alumnos de esos cursos o de sus grupos) y aula_ids=1,2.
+    $curso_ids = NC_Rest_Asistencia::int_ids_param($req, 'curso_ids');
+    if ($curso_ids) $where .= ' AND ' . NC_Rest_Asistencia::sql_alumno_en_cursos($curso_ids);
+    $aula_ids = NC_Rest_Asistencia::int_ids_param($req, 'aula_ids');
+    if ($aula_ids) {
+      $g_in = implode(',', $aula_ids);
+      $where .= " AND (a.grupo_id IN ($g_in) OR a.aula_id IN ($g_in) OR EXISTS (SELECT 1 FROM $t_al_a gm WHERE gm.alumno_id=a.id AND gm.aula_id IN ($g_in) AND gm.activo=1))";
+    }
     $join_course = '';
     $join_aula = '';
     $curso_expr = 'a.curso_id';
@@ -5576,7 +5584,6 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         'can_view_reports' => $is_admin,
         'can_view_reportes_asistencia' => $can_view_reportes_asistencia,
         'can_manage_attendance' => NC_Roles::user_can_manage_all_attendance(),
-        'solo_sus_alumnos' => NC_Roles::user_is_solo_docente(),
         'is_docente_or_oficina' => NC_Roles::user_is_docente_or_oficina(),
         'can_review_examenes' => class_exists('NC_Revision') && NC_Revision::can_review(),
         'display_name' => $display_name,

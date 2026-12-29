@@ -82,8 +82,8 @@ class NC_Rest_Asistencia {
   }
 
   /**
-   * Condición SQL para los filtros de Grupo de un docente: grupos de sus cursos, y grupos sin curso activo
-   * (p. ej. Kappa o Lambda, cuyo curso está inactivo) donde hay alumnos de sus cursos.
+   * Condición SQL para los filtros de Grupo: grupos de esos cursos, y grupos sin curso activo
+   * (p. ej. Kappa o Lambda, cuyo curso está inactivo) donde hay alumnos de esos cursos.
    */
   public static function sql_grupo_en_cursos(string $alias, array $curso_ids): string {
     $ids = implode(',', array_filter(array_map('intval', $curso_ids)));
@@ -232,7 +232,7 @@ class NC_Rest_Asistencia {
    *
    * @return int[]
    */
-  private static function int_ids_param(WP_REST_Request $req, string $plural_key, string $singular_key = ''): array {
+  public static function int_ids_param(WP_REST_Request $req, string $plural_key, string $singular_key = ''): array {
     $raw = $req->get_param($plural_key);
     if ($raw === null || $raw === '') {
       $q = $req->get_query_params();
