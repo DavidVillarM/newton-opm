@@ -50,14 +50,47 @@
     { id: 'cargar', label: 'Cargar puntajes' },
     { id: 'ver', label: 'Ver puntajes' },
     { id: 'revisar', label: 'Revisar exámenes' },
-    { id: 'borrar', label: 'Borrar exámenes', adminOnly: true },
+    { id: 'borrar', label: 'Borrar exámenes', webAdminOnly: true },
   ];
 
   /** Refresco sub-pestaña desde handlers fuera del closure de render (p. ej. tras crear examen). */
   let switchExamSubTab = function () {};
 
-  /** Quita el listener del desplegable Grupo de "Ver puntajes" anterior al volver a dibujar la pantalla. */
-  let destroyVerGrupo = null;
+  /** Desplegables con casillas de la pantalla actual (Ver puntajes, Borrar exámenes). */
+  let desplegables = [];
+
+  /** Quita los listeners de los desplegables anteriores al volver a dibujar la pantalla. */
+  function limpiarDesplegables() {
+    desplegables.forEach(c => c.el._ncMultiDestroy());
+    desplegables = [];
+  }
+
+  /** Reemplaza el elemento #id por un desplegable donde se pueden marcar varias opciones. */
+  function montarDesplegable(contentEl, id, cfg) {
+    const ctrl = window.NC_Asistencia.createMultiCheckSelect({ id, allLabel: 'Todos', options: [], ...cfg });
+    ctrl.el.style.flex = '0 0 200px';
+    ctrl.el.querySelector('label').style.marginBottom = '0';
+    contentEl.querySelector('#' + id).replaceWith(ctrl.el);
+    desplegables.push(ctrl);
+    return ctrl;
+  }
+
+  /**
+   * Deja en el desplegable Grupo solo los grupos de los cursos elegidos; sin curso queda deshabilitado.
+   * Los grupos sin un curso activo (p. ej. Kappa o Lambda) aparecen en los cursos de sus alumnos.
+   */
+  function syncGruposDeCursos(grupoCtrl, cursoIds, datos) {
+    const elegidos = new Set(cursoIds.map(String));
+    const activos = new Set(datos.cursos.map(c => String(c.id)));
+    const conAlumnos = new Set(datos.alumnos.filter(a => elegidos.has(String(a.curso_id || ''))).map(a => String(a.aula_id || '')));
+    grupoCtrl.setOptions(datos.aulas.filter(g => elegidos.has(String(g.curso_id || ''))
+      || (!activos.has(String(g.curso_id || '')) && conAlumnos.has(String(g.id)))));
+    const btn = grupoCtrl.el.querySelector('.nc-multi-check-btn');
+    btn.disabled = !elegidos.size;
+    btn.style.opacity = elegidos.size ? '' : '.55';
+    btn.style.cursor = elegidos.size ? 'pointer' : 'not-allowed';
+    if (!elegidos.size) grupoCtrl.el.querySelector('.nc-multi-check-label').textContent = 'Seleccione un curso';
+  }
 
   function render(container, opts) {
     opts = opts || {};
@@ -104,9 +137,9 @@
       b.dataset.active = t.id === 'crear' ? '1' : '0';
       b.textContent = t.label;
       b.onclick = () => setActiveSub(t.id);
-      if (t.adminOnly) {
+      if (t.webAdminOnly) {
         b.style.display = 'none';
-        api('/user/permissions').then(p => { if (p && p.is_admin) b.style.display = ''; }).catch(() => {});
+        api('/user/permissions').then(p => { if (p && p.is_web_admin) b.style.display = ''; }).catch(() => {});
       }
       subTabs.appendChild(b);
       subTabBtns.push(b);
@@ -762,33 +795,12 @@
         <div id="nc-ex-ver-student-wrap" style="margin-top:16px"></div>
       </div>`;
 
-    // Grupo depende de Curso: sin curso queda deshabilitado; con curso ofrece solo sus grupos (se pueden marcar varios).
+    // Grupo depende de Curso: sin curso queda deshabilitado; con curso ofrece solo sus grupos.
     const cursoSel = contentEl.querySelector('#nc-ex-ver-curso');
-    if (destroyVerGrupo) destroyVerGrupo();
-    const grupoCtrl = window.NC_Asistencia.createMultiCheckSelect({ id: 'nc-ex-ver-grupo', label: 'Grupo', allLabel: 'Todos', options: [] });
-    destroyVerGrupo = grupoCtrl.el._ncMultiDestroy;
-    grupoCtrl.el.style.flex = '0 0 200px';
-    grupoCtrl.el.querySelector('label').style.marginBottom = '0';
-    contentEl.querySelector('#nc-ex-ver-grupo').replaceWith(grupoCtrl.el);
-    const grupoBtn = grupoCtrl.el.querySelector('.nc-multi-check-btn');
-    const cursosActivos = new Set(cursos.map(c => String(c.id)));
-
-    /** Grupos del curso, más los que no tienen un curso activo (p. ej. Kappa o Lambda) pero tienen alumnos de ese curso. */
-    function gruposDeCurso(cursoId) {
-      const conAlumnos = new Set(alumnos.filter(a => String(a.curso_id || '') === cursoId).map(a => String(a.aula_id || '')));
-      return aulas.filter(g => String(g.curso_id || '') === cursoId
-        || (!cursosActivos.has(String(g.curso_id || '')) && conAlumnos.has(String(g.id))));
-    }
-
-    function syncGrupos() {
-      const cursoId = cursoSel.value;
-      grupoCtrl.setOptions(cursoId ? gruposDeCurso(cursoId) : [], { keepSelection: false });
-      grupoBtn.disabled = !cursoId;
-      grupoBtn.style.opacity = cursoId ? '' : '.55';
-      grupoBtn.style.cursor = cursoId ? 'pointer' : 'not-allowed';
-      if (!cursoId) grupoCtrl.el.querySelector('.nc-multi-check-label').textContent = 'Seleccione un curso';
-    }
-    cursoSel.onchange = syncGrupos;
+    limpiarDesplegables();
+    const grupoCtrl = montarDesplegable(contentEl, 'nc-ex-ver-grupo', { label: 'Grupo' });
+    const syncGrupos = () => syncGruposDeCursos(grupoCtrl, cursoSel.value ? [cursoSel.value] : [], { cursos, aulas, alumnos });
+    cursoSel.onchange = () => { grupoCtrl.setValues([]); syncGrupos(); };
     syncGrupos();
 
     function resolveAlumnoIdBySearch() {
@@ -1022,16 +1034,19 @@
     const contentEl = document.getElementById('nc-examenes-content');
     if (!contentEl) return;
     contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
-    let cursos = [], aulas = [], examenes = [], esAdmin = false;
+    let cursos = [], aulas = [], examenes = [], alumnos = [], esAdmin = false;
     try {
-      const [cRes, auRes, exRes] = await Promise.all([api('/cursos'), api('/aulas'), api('/examenes')]);
+      const permisos = await api('/user/permissions');
+      esAdmin = !!(permisos && permisos.is_web_admin);
+      if (!esAdmin) throw new Error('sin permiso');
+      const [cRes, auRes, exRes, alRes] = await Promise.all([api('/cursos'), api('/aulas'), api('/examenes'), api('/alumnos')]);
       cursos = Array.isArray(cRes) ? cRes : (cRes && cRes.items ? cRes.items : []);
       aulas = Array.isArray(auRes) ? auRes : (auRes && auRes.items ? auRes.items : []);
       examenes = (exRes && exRes.items) ? exRes.items : [];
-      esAdmin = !!(exRes && exRes.can_edit_notas);
+      alumnos = Array.isArray(alRes) ? alRes : (alRes && alRes.items ? alRes.items : []);
     } catch (_) {}
     if (!esAdmin) {
-      contentEl.innerHTML = '<div class="nc-card"><p style="margin:0">Solo un administrador puede borrar exámenes.</p></div>';
+      contentEl.innerHTML = '<div class="nc-card"><p style="margin:0">Solo un administrador del sitio web puede borrar exámenes.</p></div>';
       return;
     }
     const hoy = new Date().toISOString().slice(0, 10);
@@ -1045,27 +1060,9 @@
         <h4 style="margin:0 0 6px">Borrar exámenes</h4>
         <p style="margin:0 0 12px;font-size:13px;color:#666">Borrar un examen elimina también todos sus puntajes y respuestas. No se puede deshacer.</p>
         <div class="nc-row nc-row-wrap" style="gap:10px;margin-bottom:14px;align-items:flex-end">
-          <div class="nc-field">
-            <label>Grupo</label>
-            <select id="nc-ex-bor-grupo" style="${fieldStyle};min-width:170px">
-              <option value="">Todos</option>
-              ${(aulas || []).map(g => '<option value="' + g.id + '">' + escapeHtml(g.nombre || '') + '</option>').join('')}
-            </select>
-          </div>
-          <div class="nc-field">
-            <label>Curso</label>
-            <select id="nc-ex-bor-curso" style="${fieldStyle};min-width:170px">
-              <option value="">Todos</option>
-              ${(cursos || []).map(c => '<option value="' + c.id + '">' + escapeHtml(c.nombre || '') + '</option>').join('')}
-            </select>
-          </div>
-          <div class="nc-field">
-            <label>Exámen</label>
-            <select id="nc-ex-bor-examen" style="${fieldStyle};min-width:220px">
-              <option value="">Todos</option>
-              ${(examenes || []).map(e => '<option value="' + e.id + '">' + escapeHtml((e.nombre || '') + ' (' + (e.fecha || '') + ')') + '</option>').join('')}
-            </select>
-          </div>
+          <div id="nc-ex-bor-curso"></div>
+          <div id="nc-ex-bor-grupo"></div>
+          <div id="nc-ex-bor-examen"></div>
           <div class="nc-field"><label>Desde</label><input type="date" id="nc-ex-bor-desde" value="${hace30}" style="${fieldStyle}" /></div>
           <div class="nc-field"><label>Hasta</label><input type="date" id="nc-ex-bor-hasta" value="${hoy}" style="${fieldStyle}" /></div>
           <button type="button" class="nc-btn primary" id="nc-ex-bor-buscar">Buscar</button>
@@ -1074,21 +1071,29 @@
       </div>`;
 
     const buscarBtn = contentEl.querySelector('#nc-ex-bor-buscar');
+    limpiarDesplegables();
+    const cursoCtrl = montarDesplegable(contentEl, 'nc-ex-bor-curso', { label: 'Curso', options: cursos, onChange: syncGrupos });
+    const grupoCtrl = montarDesplegable(contentEl, 'nc-ex-bor-grupo', { label: 'Grupo' });
+    const opcionesExamen = () => examenes.map(e => ({ id: e.id, nombre: (e.nombre || '') + ' (' + (e.fecha || '') + ')' }));
+    const examenCtrl = montarDesplegable(contentEl, 'nc-ex-bor-examen', { label: 'Exámen', options: opcionesExamen() });
+    examenCtrl.el.style.flex = '0 0 300px';
+    function syncGrupos() { syncGruposDeCursos(grupoCtrl, cursoCtrl.getValues(), { cursos, aulas, alumnos }); }
+    syncGrupos();
 
     async function buscar() {
-      const aula_id = contentEl.querySelector('#nc-ex-bor-grupo').value;
-      const curso_id = contentEl.querySelector('#nc-ex-bor-curso').value;
-      const examen_id = contentEl.querySelector('#nc-ex-bor-examen').value;
+      const aula_ids = grupoCtrl.getValues();
+      const curso_ids = cursoCtrl.getValues();
+      const examen_ids = examenCtrl.getValues();
       const fecha_desde = contentEl.querySelector('#nc-ex-bor-desde').value;
       const fecha_hasta = contentEl.querySelector('#nc-ex-bor-hasta').value;
       let q = 'con_grupos=1';
-      if (aula_id) q += '&aula_id=' + encodeURIComponent(aula_id);
-      if (curso_id) q += '&curso_id=' + encodeURIComponent(curso_id);
+      if (aula_ids.length) q += '&aula_ids=' + encodeURIComponent(aula_ids.join(','));
+      if (curso_ids.length) q += '&curso_ids=' + encodeURIComponent(curso_ids.join(','));
       if (fecha_desde) q += '&fecha_desde=' + encodeURIComponent(fecha_desde);
       if (fecha_hasta) q += '&fecha_hasta=' + encodeURIComponent(fecha_hasta);
       const res = await api('/examenes?' + q);
       let items = (res && res.items) ? res.items : [];
-      if (examen_id) items = items.filter(e => String(e.id) === String(examen_id));
+      if (examen_ids.length) items = items.filter(e => examen_ids.includes(Number(e.id)));
       const wrap = contentEl.querySelector('#nc-ex-bor-table-wrap');
       if (!items.length) {
         wrap.innerHTML = '<p style="opacity:.8">No hay exámenes con los filtros seleccionados.</p>';
@@ -1119,8 +1124,8 @@
             window.alert('No se pudo borrar: ' + (err.message || err));
             return;
           }
-          const opt = contentEl.querySelector('#nc-ex-bor-examen option[value="' + btn.getAttribute('data-id') + '"]');
-          if (opt) opt.remove();
+          examenes = examenes.filter(e => String(e.id) !== btn.getAttribute('data-id'));
+          examenCtrl.setOptions(opcionesExamen());
           await buscar();
         }, { loadingText: 'Borrando...' });
       });

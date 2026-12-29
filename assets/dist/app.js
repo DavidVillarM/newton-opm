@@ -1565,7 +1565,7 @@
         { label: 'Cargar puntajes', examenesSub: 'cargar', perm: 'admin' },
         { label: 'Ver puntajes', examenesSub: 'ver', perm: 'admin' },
         { label: 'Revisar exámenes', examenesSub: 'revisar', perm: 'revision' },
-        { label: 'Borrar exámenes', examenesSub: 'borrar', perm: 'admin' },
+        { label: 'Borrar exámenes', examenesSub: 'borrar', perm: 'webAdmin' },
       ],
     },
     { id: 'resultados-main', label: 'Resultados', icon: 'puntajes' },
@@ -1776,6 +1776,7 @@
       if (!perm) return;
       let hide = false;
       if (perm === 'admin') hide = !userPermissions.isAdmin();
+      if (perm === 'webAdmin') hide = !(userPermissions.permissions && userPermissions.permissions.is_web_admin);
       if (perm === 'reportesAsis') hide = !(userPermissions.permissions && userPermissions.permissions.can_view_reportes_asistencia);
       if (perm === 'students') hide = !userPermissions.canManageStudents();
       if (perm === 'courses') hide = !userPermissions.canManageCourses();

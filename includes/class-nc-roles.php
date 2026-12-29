@@ -153,6 +153,14 @@ class NC_Roles {
   }
 
   /**
+   * Administrador del sitio web (rol Administrador de WordPress).
+   * Más estricto que user_is_admin(): no incluye Dirección ni Funcionarios Administrativos.
+   */
+  public static function user_is_web_admin(): bool {
+    return current_user_can('manage_options');
+  }
+
+  /**
    * Puede ver la sección "Reportes de asistencia" (solo admin/funcionarios administrativos/dirección).
    * Docentes y funcionarios de oficina no ven Reportes.
    */
