@@ -43,6 +43,37 @@ class NC_Rest_Examenes {
     return trim(sanitize_text_field((string)($v ?? '')));
   }
 
+  /** IDs de un parámetro con uno o varios valores: $plural=1,2 (o $singular=1). */
+  private static function ids_param(WP_REST_Request $req, string $plural, string $singular): array {
+    $ids = array_values(array_unique(array_filter(array_map('intval', explode(',', (string) $req->get_param($plural))), static function ($n) { return $n > 0; })));
+    if ($ids) return $ids;
+    $uno = self::int_or_null($req->get_param($singular));
+    return $uno ? [$uno] : [];
+  }
+
+  /** Condición SQL: el examen `e` tiene un curso activo propio. */
+  private static function sql_examen_con_curso(): string {
+    global $wpdb;
+    return "EXISTS (SELECT 1 FROM {$wpdb->prefix}conducta_cursos ca WHERE ca.id=e.curso_id AND ca.activo=1)";
+  }
+
+  /** Condición SQL: el examen `e` es de alguno de esos cursos (enteros), por su curso o por su clasificación. */
+  private static function sql_examen_de_cursos(array $curso_ids): string {
+    global $wpdb;
+    $in = implode(',', array_map('intval', $curso_ids));
+    return "(e.curso_id IN ($in) OR EXISTS (SELECT 1 FROM {$wpdb->prefix}conducta_examen_clasificacion ec
+      WHERE ec.examen_id=e.id AND ec.tipo='curso' AND ec.ref_id IN ($in)))";
+  }
+
+  /** Condición SQL: el alumno `$a` es de alguno de esos cursos (enteros), por inscripción o por su grupo. */
+  private static function sql_alumno_de_cursos(string $a, array $curso_ids): string {
+    global $wpdb;
+    $in = implode(',', array_map('intval', $curso_ids));
+    return "($a.curso_id IN ($in)
+      OR EXISTS (SELECT 1 FROM {$wpdb->prefix}conducta_alumno_cursos ac WHERE ac.alumno_id=$a.id AND ac.activo=1 AND ac.curso_id IN ($in))
+      OR EXISTS (SELECT 1 FROM " . NC_DB::table_grupos() . " ga WHERE ga.id=$a.aula_id AND ga.curso_id IN ($in)))";
+  }
+
   private static function int_or_null($v): ?int {
     $n = is_numeric($v) ? (int)$v : 0;
     return $n > 0 ? $n : null;
@@ -343,8 +374,8 @@ class NC_Rest_Examenes {
       [
         'methods'             => WP_REST_Server::DELETABLE,
         'callback'            => [__CLASS__, 'delete_examen'],
-        /* Borrar un examen elimina todos sus puntajes: solo administradores. */
-        'permission_callback' => [__CLASS__, 'can_edit_notas'],
+        /* Borrar un examen elimina todos sus puntajes: solo administradores del sitio web. */
+        'permission_callback' => ['NC_Roles', 'user_is_web_admin'],
       ],
     ]);
     register_rest_route($ns, '/examenes/(?P<id>\d+)/materias', [
@@ -466,24 +497,31 @@ class NC_Rest_Examenes {
     $t_cur = $wpdb->prefix . 'conducta_cursos';
     $where = 'e.activo=1';
     $params = [];
-    $curso_id = self::int_or_null($req->get_param('curso_id'));
+    $curso_ids = self::ids_param($req, 'curso_ids', 'curso_id');
     $fecha_desde = self::norm_str($req->get_param('fecha_desde'));
     $fecha_hasta = self::norm_str($req->get_param('fecha_hasta'));
     $tipo = self::norm_str($req->get_param('tipo'));
-    if ($curso_id) { $where .= ' AND e.curso_id=%d'; $params[] = $curso_id; }
     if ($fecha_desde !== '') { $where .= ' AND e.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND e.fecha<=%s'; $params[] = $fecha_hasta; }
     if ($tipo !== '' && in_array($tipo, ['medicina', 'ingenieria'], true)) { $where .= ' AND e.tipo=%s'; $params[] = $tipo; }
     $t_ea = $wpdb->prefix . 'conducta_examen_aulas';
     $t_ep = $wpdb->prefix . 'conducta_examen_puntajes';
     $t_al = $wpdb->prefix . 'conducta_alumnos';
-    $aula_id = self::int_or_null($req->get_param('aula_id'));
-    if ($aula_id) {
-      /* Examen asignado al grupo, o con puntajes de alumnos de ese grupo (igual que Ver puntajes). */
-      $where .= " AND (EXISTS (SELECT 1 FROM $t_ea ea WHERE ea.examen_id=e.id AND ea.aula_id=%d)
-                   OR EXISTS (SELECT 1 FROM $t_ep p INNER JOIN $t_al al ON al.id=p.alumno_id WHERE p.examen_id=e.id AND al.aula_id=%d))";
-      $params[] = $aula_id;
-      $params[] = $aula_id;
+    $t_g = NC_DB::table_grupos();
+    if ($curso_ids) {
+      /* Exámenes de esos cursos; y los que no tienen un curso activo, por sus grupos o sus alumnos (igual que Ver puntajes). */
+      $in = implode(',', $curso_ids);
+      $where .= ' AND (' . self::sql_examen_de_cursos($curso_ids) . ' OR (NOT ' . self::sql_examen_con_curso() . " AND (
+        EXISTS (SELECT 1 FROM $t_ea ea INNER JOIN $t_g g ON g.id=ea.aula_id WHERE ea.examen_id=e.id AND g.curso_id IN ($in))
+        OR EXISTS (SELECT 1 FROM $t_ep p INNER JOIN $t_al al ON al.id=p.alumno_id WHERE p.examen_id=e.id AND "
+        . self::sql_alumno_de_cursos('al', $curso_ids) . '))))';
+    }
+    $aula_ids = self::ids_param($req, 'aula_ids', 'aula_id');
+    if ($aula_ids) {
+      /* Examen asignado a alguno de los grupos, o con puntajes de alumnos de esos grupos (igual que Ver puntajes). */
+      $in = implode(',', $aula_ids);
+      $where .= " AND (EXISTS (SELECT 1 FROM $t_ea ea WHERE ea.examen_id=e.id AND ea.aula_id IN ($in))
+                   OR EXISTS (SELECT 1 FROM $t_ep p INNER JOIN $t_al al ON al.id=p.alumno_id WHERE p.examen_id=e.id AND al.aula_id IN ($in)))";
     }
     $sql = "SELECT e.id, e.nombre, e.tipo, e.curso_id, e.fecha, e.creado_por, e.created_at,
                    c.nombre AS curso_nombre
@@ -1064,7 +1102,7 @@ class NC_Rest_Examenes {
     $materia_id = self::int_or_null($req->get_param('materia_id'));
     $tema_id = self::int_or_null($req->get_param('tema_id'));
     $curso_id = self::int_or_null($req->get_param('curso_id'));
-    $aula_id = self::int_or_null($req->get_param('aula_id'));
+    $aula_ids = self::ids_param($req, 'aula_ids', 'aula_id');
     $examen_id = self::int_or_null($req->get_param('examen_id'));
     $fecha_desde = self::norm_str($req->get_param('fecha_desde'));
     $fecha_hasta = self::norm_str($req->get_param('fecha_hasta'));
@@ -1072,8 +1110,15 @@ class NC_Rest_Examenes {
     if ($alumno_id) { $where .= ' AND p.alumno_id=%d'; $params[] = $alumno_id; }
     if ($materia_id) { $where .= ' AND p.materia_id=%d'; $params[] = $materia_id; }
     if ($tema_id) { $where .= ' AND p.tema_id=%d'; $params[] = $tema_id; }
-    if ($curso_id) { $where .= ' AND e.curso_id=%d'; $params[] = $curso_id; }
-    if ($aula_id) { $where .= ' AND a.aula_id=%d'; $params[] = $aula_id; }
+    if ($curso_id) {
+      // Exámenes de ese curso; y si el examen no tiene un curso activo, los puntajes de los alumnos de ese curso.
+      $where .= ' AND (' . self::sql_examen_de_cursos([$curso_id])
+        . ' OR (NOT ' . self::sql_examen_con_curso() . ' AND ' . self::sql_alumno_de_cursos('a', [$curso_id]) . '))';
+    }
+    if ($aula_ids) {
+      $where .= ' AND a.aula_id IN (' . implode(',', array_fill(0, count($aula_ids), '%d')) . ')';
+      $params = array_merge($params, $aula_ids);
+    }
     if ($examen_id) { $where .= ' AND p.examen_id=%d'; $params[] = $examen_id; }
     if ($fecha_desde !== '') { $where .= ' AND e.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND e.fecha<=%s'; $params[] = $fecha_hasta; }

@@ -5576,6 +5576,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
 
       return self::ok([
         'is_admin' => $is_admin,
+        'is_web_admin' => NC_Roles::user_is_web_admin(),
         'can_view_evaluator' => $is_admin,
         'can_manage_students' => $is_admin,
         'can_manage_courses' => $is_admin,
