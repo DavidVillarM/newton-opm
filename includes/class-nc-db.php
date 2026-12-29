@@ -7,7 +7,7 @@ class NC_DB {
    * Versión del esquema (no del plugin). Incrementar cuando se agreguen tablas/columnas.
    */
   public static function schema_version(): string {
-    return '1.0.9';
+    return '1.0.10';
   }
 
   /** Nombre resuelto de la tabla de grupos (conducta_grupos, o legado conducta_aulas). */
@@ -68,6 +68,12 @@ class NC_DB {
   public static function table_grupo_carreras(): string {
     global $wpdb;
     return $wpdb->prefix . 'conducta_grupo_carreras';
+  }
+
+  /** Tabla que une cada curso con sus facultades. */
+  public static function table_curso_facultades(): string {
+    global $wpdb;
+    return $wpdb->prefix . 'conducta_curso_facultades';
   }
 
   /**
@@ -166,6 +172,17 @@ class NC_DB {
     ) $charset;";
     dbDelta($sql);
     $wpdb->query("INSERT IGNORE INTO $t_gc (grupo_id, carrera_id) SELECT id, carrera_id FROM $t_aul WHERE carrera_id > 0");
+
+    // 4a-bis) Facultades de cada curso (varias). conducta_cursos.facultad_id queda como la primera de ellas.
+    $t_cf = self::table_curso_facultades();
+    $sql = "CREATE TABLE $t_cf (
+      curso_id BIGINT UNSIGNED NOT NULL,
+      facultad_id BIGINT UNSIGNED NOT NULL,
+      PRIMARY KEY  (curso_id,facultad_id),
+      KEY facultad_id (facultad_id)
+    ) $charset;";
+    dbDelta($sql);
+    $wpdb->query("INSERT IGNORE INTO $t_cf (curso_id, facultad_id) SELECT id, facultad_id FROM $t_cur WHERE facultad_id > 0");
 
     // 4b) Configuración de subgrupos por curso o por carrera (para uso dinámico en asistencias)
     $t_sg = $wpdb->prefix . 'conducta_subgrupos_config';

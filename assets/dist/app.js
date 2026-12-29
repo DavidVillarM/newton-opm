@@ -3560,10 +3560,10 @@
       if (!sel) return;
       let opts = '<option value="">Seleccione curso</option>';
       for (const c of cursos) {
-        const cFac = c.facultad_id != null ? Number(c.facultad_id) : 0;
-        // Si la facultad está seleccionada, filtramos SOLO cuando el curso ya tiene facultad asignada diferente.
+        const cFacs = (c.facultad_ids || []).map(Number);
+        // Si la facultad está seleccionada, filtramos SOLO cuando el curso ya tiene facultades asignadas y no es ninguna de ellas.
         // Los cursos sin facultad quedan visibles para poder configurarlos.
-        if (fid && cFac && cFac !== fid) continue;
+        if (fid && cFacs.length && !cFacs.includes(fid)) continue;
         opts += `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`;
       }
       sel.innerHTML = opts;
@@ -6336,6 +6336,7 @@
           <label>Nuevo curso</label>
           <input id="curso_new" placeholder="Ej: Curso de Medicina" />
         </div>
+        <div class="nc-field"><div id="curso_new_facs"></div></div>
         <button class="nc-btn" id="curso_add">Agregar</button>
         <button class="nc-btn secondary" id="curso_reload">Recargar</button>
       </div>
@@ -6348,7 +6349,7 @@
       </div>
       <div style="overflow:auto;margin-top:10px">
         <table>
-          <thead><tr><th>ID</th><th>Nombre</th><th>Activo</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>ID</th><th>Nombre</th><th>Facultades</th><th>Activo</th><th>Acciones</th></tr></thead>
           <tbody id="curso_tbody"></tbody>
         </table>
       </div>
@@ -6358,6 +6359,23 @@
     view.appendChild(list);
 
     let cursosCrudList = [];
+    const facsNuevo = montarFacultades(document.getElementById('curso_new_facs'), 'Facultades', []);
+    let facsFila = {}; // id de curso -> lista de facultades de su fila
+
+    /** Lista de facultades con varias opciones; debajo muestra los nombres si hay más de una. */
+    function montarFacultades(hueco, label, ids) {
+      const nombres = el('div', { class: 'nc-mini' });
+      const ctrl = window.NC_Asistencia.createMultiCheckSelect({ label, allLabel: '(Sin facultad)', options: facultades, onChange: pintar });
+      ctrl.el.appendChild(nombres);
+      hueco.replaceWith(ctrl.el);
+      function pintar() {
+        const sel = ctrl.getValues();
+        nombres.textContent = sel.length > 1 ? facultades.filter(f => sel.includes(Number(f.id))).map(f => f.nombre).join(', ') : '';
+      }
+      ctrl.setValues(ids);
+      pintar();
+      return { el: ctrl.el, getValues: ctrl.getValues, limpiar: () => { ctrl.setValues([]); pintar(); }, destruir: ctrl.el._ncMultiDestroy };
+    }
     async function loadCursosCrud() {
       try {
         const res = await api('/cursos?activo=all');
@@ -6385,10 +6403,12 @@
     function paint() {
       const tbody = document.getElementById('curso_tbody');
       if (!tbody) return;
+      Object.values(facsFila).forEach(c => c.destruir());
+      facsFila = {};
       document.getElementById('curso_count').textContent = String(cursosCrudList.length);
 
       if (!cursosCrudList.length) {
-        tbody.innerHTML = `<tr><td colspan="4" style="color:#666">No hay cursos.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="color:#666">No hay cursos.</td></tr>`;
         return;
       }
 
@@ -6400,6 +6420,7 @@
           <td>
             <input class="nc-input-sm" value="${escapeHtml(c.nombre)}" data-k="nombre" />
           </td>
+          <td><div data-k="facultades"></div></td>
           <td>
             <label class="nc-toggle-switch" title="${activo ? 'Desactivar curso' : 'Activar curso'}" style="position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;vertical-align:middle">
               <input type="checkbox" role="switch" data-act="toggle" ${activo ? 'checked' : ''} style="opacity:0;width:0;height:0;position:absolute;margin:0" />
@@ -6414,6 +6435,13 @@
         </tr>
       `;
       }).join('');
+
+      cursosCrudList.forEach(c => {
+        const f = facsFila[c.id] = montarFacultades(tbody.querySelector(`tr[data-id="${c.id}"] [data-k="facultades"]`), '', c.facultad_ids || []);
+        // Dentro de la tabla la lista se abre empujando la fila: flotando quedaría cortada por el borde de la tabla.
+        f.el.querySelector('.nc-multi-check-panel').style.position = 'static';
+        f.el.querySelector('label').remove();
+      });
 
       tbody.querySelectorAll('button[data-act="save"]').forEach(btn => { btn.onclick = withButtonLock(btn, saveCurso); });
       tbody.querySelectorAll('button[data-act="del"]').forEach(btn => { btn.onclick = withButtonLock(btn, delCurso); });
@@ -6475,8 +6503,9 @@
 
       setLoading(true);
       try {
-        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre }) });
+        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre, facultad_ids: facsNuevo.getValues() }) });
         document.getElementById('curso_new').value = '';
+        facsNuevo.limpiar();
         baseLoaded = false;
         await loadBase(true);
         await loadCursosCrud();
@@ -6497,7 +6526,7 @@
 
       setLoading(true);
       try {
-        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, activo }) });
+        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, activo, facultad_ids: facsFila[id].getValues() }) });
         baseLoaded = false;
         await loadBase(true);
         await loadCursosCrud();
