@@ -5062,6 +5062,8 @@
   // ===================== LISTADO ALUMNOS (con orden por apellido/nombre) =====================
   function renderListado() {
     if (window.NC_AppState) window.NC_AppState.persistRoute({ mainTab: 'conducta-main', screen: 'listado' });
+    // Docentes: solo sus alumnos, cursos y grupos (el servidor limita con mis_cursos=1).
+    const soloMisAlumnos = !!(userPermissions.permissions && userPermissions.permissions.solo_sus_alumnos);
     view.innerHTML = '';
     const card = el('div', { class: 'nc-card' });
     card.innerHTML = `
@@ -5073,11 +5075,11 @@
         </div>
         <div class="nc-field">
           <label>Curso</label>
-          <select id="f_curso">${cursosOptions(true)}</select>
+          <select id="f_curso">${soloMisAlumnos ? '<option value="">Todos</option>' : cursosOptions(true)}</select>
         </div>
         <div class="nc-field">
           <label>Grupo</label>
-          <select id="f_aula">${aulasOptions(true)}</select>
+          <select id="f_aula">${soloMisAlumnos ? '<option value="">Todos</option>' : aulasOptions(true)}</select>
         </div>
 
         <div class="nc-field">
@@ -5109,6 +5111,7 @@
         <div id="count" class="nc-pill">0</div>
       </div>
       
+      <p id="f_mis_cursos" style="display:none;margin:10px 0 0;color:#555"></p>
       <div id="f_bulk_actions" style="display:none"></div>
       
       <div style="overflow:auto;margin-top:10px">
@@ -5294,7 +5297,7 @@
       const sort_by = document.getElementById('f_sortby').value;
       const order = document.getElementById('f_order').value;
 
-      const qs = new URLSearchParams();
+      const qs = new URLSearchParams({ mis_cursos: '1' });
       if (search) qs.set('search', search);
       if (curso_id) qs.set('curso_id', curso_id);
       if (aula_id) qs.set('aula_id', aula_id);
@@ -5315,6 +5318,26 @@
       }
     }
 
+    async function loadMisFiltros() {
+      const selCurso = document.getElementById('f_curso');
+      const selAula = document.getElementById('f_aula');
+      const nota = document.getElementById('f_mis_cursos');
+      try {
+        const [misCursos, misGrupos] = await Promise.all([api('/cursos?mis_cursos=1'), api('/aulas?mis_cursos=1')]);
+        const opts = (rows) => '<option value="">Todos</option>'
+          + rows.map(x => `<option value="${x.id}">${escapeHtml(x.nombre)}</option>`).join('');
+        selCurso.innerHTML = opts(misCursos);
+        selAula.innerHTML = opts(misGrupos);
+        nota.style.display = '';
+        nota.textContent = misCursos.length
+          ? 'Se muestran solo los alumnos de sus cursos: ' + misCursos.map(c => c.nombre).join(', ') + '.'
+          : 'Todavía no tiene cursos: ninguna de sus materias está asignada a un curso activo. Consulte con administración.';
+      } catch (e) {
+        toast('ERROR: ' + e.message, 'err');
+      }
+    }
+
+    if (soloMisAlumnos) loadMisFiltros();
     runListadoSearch();
   }
 

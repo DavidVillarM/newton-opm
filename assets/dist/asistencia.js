@@ -3754,8 +3754,8 @@
     let aulas = [], cursos = [], materias = [], facultades = [], carreras = [];
     try {
       const [aulasRes, cursosRes, matRes, facRes, carRes] = await Promise.all([
-        api('/aulas'),
-        api('/cursos'),
+        api('/aulas?mis_cursos=1'), // un docente recibe solo sus grupos y cursos
+        api('/cursos?mis_cursos=1'),
         api('/materias?activo=1'),
         api('/facultades'),
         api('/carreras'),

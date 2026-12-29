@@ -48,7 +48,7 @@ class NC_Rest_Asistencia {
    * Cursos activos de un docente: todos los que tienen alguna de sus materias activas
    * (misma regla que el perfil del docente). [curso_id => nombre]
    */
-  private static function cursos_de_docente(int $user_id): array {
+  public static function cursos_de_docente(int $user_id): array {
     global $wpdb;
     $p = $wpdb->prefix . 'conducta_';
     $rows = $wpdb->get_results($wpdb->prepare(
@@ -67,7 +67,7 @@ class NC_Rest_Asistencia {
   }
 
   /** Condición SQL: el alumno `a` está inscripto en alguno de esos cursos, o en un grupo activo de esos cursos. */
-  private static function sql_alumno_en_cursos(array $curso_ids): string {
+  public static function sql_alumno_en_cursos(array $curso_ids): string {
     $ids = implode(',', array_filter(array_map('intval', $curso_ids)));
     if ($ids === '') return '1=0';
     global $wpdb;
@@ -79,6 +79,31 @@ class NC_Rest_Asistencia {
       OR EXISTS (SELECT 1 FROM $t_aul dg WHERE dg.activo=1 AND dg.curso_id IN ($ids) AND (
         dg.id=a.grupo_id OR dg.id=a.aula_id
         OR EXISTS (SELECT 1 FROM $t_al_a da WHERE da.alumno_id=a.id AND da.aula_id=dg.id AND da.activo=1))))";
+  }
+
+  /**
+   * Condición SQL para los filtros de Grupo de un docente: grupos de sus cursos, y grupos sin curso activo
+   * (p. ej. Kappa o Lambda, cuyo curso está inactivo) donde hay alumnos de sus cursos.
+   */
+  public static function sql_grupo_en_cursos(string $alias, array $curso_ids): string {
+    $ids = implode(',', array_filter(array_map('intval', $curso_ids)));
+    if ($ids === '') return '1=0';
+    global $wpdb;
+    $p = $wpdb->prefix . 'conducta_';
+    return "($alias.curso_id IN ($ids) OR (
+      NOT EXISTS (SELECT 1 FROM {$p}cursos gc WHERE gc.id=$alias.curso_id AND gc.activo=1)
+      AND EXISTS (SELECT 1 FROM {$p}alumnos ga WHERE ga.activo=1
+        AND (ga.curso_id IN ($ids) OR EXISTS (SELECT 1 FROM {$p}alumno_cursos gac WHERE gac.alumno_id=ga.id AND gac.activo=1 AND gac.curso_id IN ($ids)))
+        AND (ga.grupo_id=$alias.id OR ga.aula_id=$alias.id OR EXISTS (SELECT 1 FROM {$p}alumno_aulas gaa WHERE gaa.alumno_id=ga.id AND gaa.aula_id=$alias.id AND gaa.activo=1)))))";
+  }
+
+  /**
+   * Pantallas que muestran a un docente solo lo suyo (parámetro mis_cursos=1): IDs de sus cursos,
+   * o null si no corresponde limitar (sin el parámetro, o si el usuario no es solo docente).
+   */
+  public static function cursos_para_limitar(WP_REST_Request $req): ?array {
+    if (!$req->get_param('mis_cursos') || !NC_Roles::user_is_solo_docente()) return null;
+    return array_keys(self::cursos_de_docente(get_current_user_id()));
   }
 
   /** Usuario puede editar/eliminar cualquier asistencia (no docente / no funcionario de oficina). */

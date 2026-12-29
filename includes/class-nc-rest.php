@@ -795,10 +795,10 @@ class NC_Rest {
             FROM $t_cur c
             LEFT JOIN $t_fac f ON f.id=c.facultad_id
             LEFT JOIN $t_car r ON r.id=c.carrera_id";
-    if (!$show_all) {
-      $sql .= " WHERE c.activo=1";
-    }
-    $sql .= " ORDER BY c.nombre ASC";
+    $where = $show_all ? '1=1' : 'c.activo=1';
+    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
+    if ($mis_cursos !== null) $where .= $mis_cursos ? ' AND c.id IN (' . implode(',', $mis_cursos) . ')' : ' AND 1=0';
+    $sql .= " WHERE $where ORDER BY c.nombre ASC";
 
     $rows = $wpdb->get_results($sql, ARRAY_A);
     return self::ok($rows);
@@ -904,6 +904,8 @@ class NC_Rest {
     if ($curso_id) { $where .= ' AND a.curso_id=%d'; $params[] = $curso_id; }
     if ($facultad_id) { $where .= ' AND a.facultad_id=%d'; $params[] = $facultad_id; }
     if ($carrera_id) { $where .= ' AND a.carrera_id=%d'; $params[] = $carrera_id; }
+    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
+    if ($mis_cursos !== null) $where .= ' AND ' . NC_Rest_Asistencia::sql_grupo_en_cursos('a', $mis_cursos);
 
     $sel_subgrupos = self::table_has_column($t_aul, 'subgrupos') ? ', a.subgrupos' : '';
     $sql = "SELECT a.id, a.nombre, a.turno, a.activo, a.curso_id, a.facultad_id, a.carrera_id{$sel_subgrupos},
@@ -1353,6 +1355,9 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
 
     $where = 'a.activo=1';
     $params = [];
+    // mis_cursos=1 (Conducta individual): un docente ve solo a los alumnos de sus cursos.
+    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
+    if ($mis_cursos !== null) $where .= ' AND ' . NC_Rest_Asistencia::sql_alumno_en_cursos($mis_cursos);
     $join_course = '';
     $join_aula = '';
     $curso_expr = 'a.curso_id';
@@ -5566,6 +5571,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         'can_view_reports' => $is_admin,
         'can_view_reportes_asistencia' => $can_view_reportes_asistencia,
         'can_manage_attendance' => NC_Roles::user_can_manage_all_attendance(),
+        'solo_sus_alumnos' => NC_Roles::user_is_solo_docente(),
         'is_docente_or_oficina' => NC_Roles::user_is_docente_or_oficina(),
         'can_review_examenes' => class_exists('NC_Revision') && NC_Revision::can_review(),
         'display_name' => $display_name,
