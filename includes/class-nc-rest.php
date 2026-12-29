@@ -905,7 +905,12 @@ class NC_Rest {
     if ($facultad_id) { $where .= ' AND a.facultad_id=%d'; $params[] = $facultad_id; }
     if ($carrera_id) { $where .= ' AND a.carrera_id=%d'; $params[] = $carrera_id; }
     $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
-    if ($mis_cursos !== null) $where .= ' AND ' . NC_Rest_Asistencia::sql_grupo_en_cursos('a', $mis_cursos);
+    if ($mis_cursos !== null) {
+      $mis_grupos = NC_Rest_Asistencia::sql_grupo_en_cursos('a', $mis_cursos);
+      // registradas=1 (Mis asistencias): también los grupos de las listas que registró.
+      if ($req->get_param('registradas')) $mis_grupos = "($mis_grupos OR " . NC_Rest_Asistencia::sql_grupo_registrado('a') . ')';
+      $where .= ' AND ' . $mis_grupos;
+    }
 
     $sel_subgrupos = self::table_has_column($t_aul, 'subgrupos') ? ', a.subgrupos' : '';
     $sql = "SELECT a.id, a.nombre, a.turno, a.activo, a.curso_id, a.facultad_id, a.carrera_id{$sel_subgrupos},
