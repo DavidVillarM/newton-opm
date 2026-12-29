@@ -420,6 +420,22 @@
     return { pts: nPts ? pts : null, max: max || null, porcentaje: porcentaje };
   }
 
+  // Total del alumno, puesto, puntos de los tres primeros y de los puestos 40 al 45 (solo puntos, sin nombres).
+  function filasResumen(g, res) {
+    const tot = totalGrupo(g);
+    const filas = [];
+    if (tot.pts !== null) filas.push({ k: 'total', t: 'Total', v: fmtNum(tot.pts) + (tot.max ? ' / ' + fmtNum(tot.max) : ''), p: tot.porcentaje === null ? '' : pct(tot.porcentaje) });
+    if (!res) return filas;
+    const lista = function (a) { return a.map(fmtNum).join(' · '); };
+    filas.push({ k: 'puesto', t: 'Puesto', v: res.puesto + ' / ' + res.rindieron });
+    filas.push({ k: 'top', t: 'Top 3', v: lista(res.top3) });
+    const hasta = 39 + res.corte.length;
+    filas.push(res.corte.length
+      ? { k: 'corte', t: 'Corte', n: hasta > 40 ? 'puestos 40 al ' + hasta : 'puesto 40', v: lista(res.corte) }
+      : { k: 'corte', t: 'Corte', n: 'rindieron menos de 40', v: '—' });
+    return filas;
+  }
+
   function animarExamenes(rail) {
     const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     rail.querySelectorAll('[data-exam-count]').forEach(function (el) {
@@ -717,6 +733,7 @@
         host.innerHTML = '<p class="nf-note">No hay puntajes cargados para este filtro.</p>';
         return;
       }
+      const resumenes = data.resumen_examenes || {};
       const puedePedir = !!data.propia;
       const cards = groups.map(function (g, i) {
         const tot = totalGrupo(g);
@@ -725,10 +742,13 @@
         const porc = tot.porcentaje !== null && tot.pts !== null ? '<span class="nf-exam-pct">' + pct(tot.porcentaje) + '</span>' : '';
         const verResp = (preguntas[g.examen_id] || []).length ? '<button type="button" class="nf-exam-cambio nf-exam-resp" data-resp="' + i + '">Ver respuestas por pregunta</button>' : '';
         const pedir = verResp + (puedePedir && (preguntas[g.examen_id] || []).length ? '<button type="button" class="nf-exam-cambio" data-i="' + i + '">Solicitar cambio</button>' : '');
+        const resumen = mat ? [] : filasResumen(g, resumenes[g.examen_id]);
         if (modo === 'lista') {
           const lineas = g.lineas.map(function (l) {
             const txt = l.porcentaje === null ? (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '')) : (fmtNum(l.puntaje) + (l.maximo ? ' / ' + fmtNum(l.maximo) : '') + ' · ' + pct(l.porcentaje));
             return '<tr><td>' + esc(l.materia) + '</td><td>' + esc(txt) + '</td></tr>';
+          }).join('') + resumen.map(function (f) {
+            return '<tr class="nf-res nf-res-' + f.k + '"><td>' + f.t + (f.n ? ' <small>' + f.n + '</small>' : '') + '</td><td>' + esc(f.v) + (f.p ? ' · ' + f.p : '') + '</td></tr>';
           }).join('');
           return '<article class="nf-exam nf-lista"><div class="nf-exam-h"><div><strong>' + esc(g.examen) + '</strong><span class="nf-exam-clase">' + esc(etiquetaClase(g.clase)) + '</span></div><span>' + fecha(g.fecha) + '</span></div><table class="nf-lines">' + lineas + '</table>' + pedir + '</article>';
         }
@@ -736,7 +756,9 @@
           const pts = l.maximo ? (fmtNum(l.puntaje) + ' / ' + fmtNum(l.maximo)) : fmtNum(l.puntaje);
           const extra = l.porcentaje === null ? '' : '<small>' + pct(l.porcentaje) + '</small>';
           return '<div class="nf-exam-line"><span>' + esc(l.materia) + '</span><b>' + esc(pts) + extra + '</b></div>';
-        }).join('');
+        }).join('') + (resumen.length ? '<div class="nf-exam-res">' + resumen.map(function (f) {
+          return '<div class="nf-exam-line nf-res-' + f.k + '"><span>' + f.t + (f.n ? '<small>' + f.n + '</small>' : '') + '</span><b>' + esc(f.v) + (f.p ? '<small>' + f.p + '</small>' : '') + '</b></div>';
+        }).join('') + '</div>' : '');
         return '<article class="nf-exam" tabindex="0" role="button" aria-pressed="false" aria-label="' + esc(g.examen) + '. Tocá para ver el detalle.">'
           + '<div class="nf-flip">'
           + '<div class="nf-flip-face nf-flip-front">'
