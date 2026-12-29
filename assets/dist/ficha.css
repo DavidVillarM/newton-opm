@@ -1181,3 +1181,14 @@ body.opm-app-page .np-ficha-modal .nc-modal-b {
 .nf-q-rev.confirmada { background: #f3f4f6; color: #374151; }
 .nf-rev-lista { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
 .nf-rev-lista .nf-q-rev { font-size: 10px; }
+
+/* Total, Puesto, Top 3 y Corte debajo de la última materia */
+.nf-exam-res { margin: 0 -12px; padding: 0 12px; background: #f1f5fb; border-top: 2px solid var(--nf-navy); }
+.nf-exam-res .nf-exam-line:first-child { border-top: 0; }
+.nf-exam-res .nf-exam-line { flex-wrap: wrap; }
+.nf-exam-res .nf-exam-line > span { font-weight: 700; color: var(--nf-navy); }
+.nf-exam-res .nf-exam-line > b { margin-left: auto; }
+.nf-exam-res .nf-res-total { font-size: 14px; }
+.nf-lines .nf-res td { background: #f1f5fb; font-weight: 700; color: var(--nf-navy); }
+.nf-lines .nf-res small { margin-left: 4px; color: var(--nf-muted); font-weight: 600; }
+.nf-lines .nf-res-total td { border-top: 2px solid var(--nf-navy); }
