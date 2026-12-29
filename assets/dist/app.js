@@ -6550,10 +6550,7 @@
           <select id="aula_new_fac">${facultadesOptions(false)}</select>
         </div>
         <div class="nc-field">
-          <label>Carrera</label>
-          <select id="aula_new_car">
-            <option value="">(Sin carrera)</option>
-          </select>
+          <div id="aula_new_car"></div>
         </div>
         <div class="nc-field">
           <label>Turno</label>
@@ -6585,23 +6582,50 @@
     view.appendChild(card);
     view.appendChild(list);
 
-    const selFac = document.getElementById('aula_new_fac');
-    const selCar = document.getElementById('aula_new_car');
-    selFac.onchange = async () => {
-      selCar.innerHTML = `<option value="">(Sin carrera)</option>`;
-      if (!selFac.value) return;
-      setLoading(true);
-      try {
-        const cars = await loadCarreras(selFac.value);
-        selCar.innerHTML = [`<option value="">(Sin carrera)</option>`]
-          .concat(cars.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`))
-          .join('');
-      } catch (e) {
-        toast('ERROR: ' + e.message, 'err');
-      } finally {
-        setLoading(false);
+    const carrerasNuevo = montarCarreras(document.getElementById('aula_new_car'), document.getElementById('aula_new_fac'), 'Carrera');
+    let carrerasFila = {}; // id de grupo -> lista de carreras de su fila
+
+    /** Lista de carreras con varias opciones; muestra solo las de la facultad elegida en facSel. */
+    function montarCarreras(hueco, facSel, label) {
+      const nombres = el('div', { class: 'nc-mini' });
+      let cars = [];
+      const ctrl = window.NC_Asistencia.createMultiCheckSelect({ label, allLabel: '(Sin carrera)', onChange: pintar });
+      const btn = ctrl.el.querySelector('.nc-multi-check-btn');
+      ctrl.el.appendChild(nombres);
+      hueco.replaceWith(ctrl.el);
+
+      function pintar() {
+        const ids = ctrl.getValues();
+        nombres.textContent = !facSel.value ? 'Elegí primero la facultad'
+          : (ids.length > 1 ? cars.filter(c => ids.includes(Number(c.id))).map(c => c.nombre).join(', ') : '');
+        btn.disabled = !facSel.value;
+        btn.style.opacity = facSel.value ? '' : '.55';
+        btn.style.cursor = facSel.value ? 'pointer' : 'not-allowed';
       }
-    };
+
+      async function cargar(ids) {
+        const fid = facSel.value;
+        const rows = await loadCarreras(fid);
+        if (facSel.value !== fid) return;
+        cars = rows;
+        ctrl.setOptions(cars);
+        if (ids) ctrl.setValues(ids.filter(x => cars.some(c => Number(c.id) === Number(x))));
+        pintar();
+      }
+
+      facSel.onchange = async () => {
+        setLoading(true);
+        try {
+          await cargar();
+        } catch (e) {
+          toast('ERROR: ' + e.message, 'err');
+        } finally {
+          setLoading(false);
+        }
+      };
+      pintar();
+      return { el: ctrl.el, getValues: ctrl.getValues, cargar, destruir: ctrl.el._ncMultiDestroy };
+    }
 
     (function () {
       const addBtn = document.getElementById('aula_add');
@@ -6619,6 +6643,8 @@
 
     async function paint() {
       const tbody = document.getElementById('aula_tbody');
+      Object.values(carrerasFila).forEach(c => c.destruir());
+      carrerasFila = {};
       document.getElementById('aula_count').textContent = String(aulas.length);
 
       if (!aulas.length) {
@@ -6641,10 +6667,7 @@
             <select data-k="facultad_id">${facultadesOptions(false, a.facultad_id || '')}</select>
           </td>
           <td>
-            <select data-k="carrera_id">
-              <option value="">(Sin carrera)</option>
-            </select>
-            <div class="nc-mini">Actualizá carrera luego de elegir facultad</div>
+            <div data-k="carreras"></div>
           </td>
           <td>
             <!-- Turno eliminado -->
@@ -6659,35 +6682,12 @@
       // Cargar carreras por fila según la facultad actual
       for (const tr of tbody.querySelectorAll('tr[data-id]')) {
         const facSel = tr.querySelector('select[data-k="facultad_id"]');
-        const carSel = tr.querySelector('select[data-k="carrera_id"]');
-        const aulaId = tr.dataset.id;
-
-        // cuando cambia facultad, refresca carreras
-        facSel.onchange = async () => {
-          carSel.innerHTML = `<option value="">(Sin carrera)</option>`;
-          const fid = facSel.value;
-          if (!fid) return;
-          setLoading(true);
-          try {
-            const cars = await loadCarreras(fid);
-            carSel.innerHTML = [`<option value="">(Sin carrera)</option>`]
-              .concat(cars.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`))
-              .join('');
-          } catch (e) {
-            toast('ERROR: ' + e.message, 'err');
-          } finally {
-            setLoading(false);
-          }
-        };
-
-        // precargar si ya hay facultad
-        const currentFid = facSel.value;
-        if (currentFid) {
-          const cars = await loadCarreras(currentFid);
-          carSel.innerHTML = [`<option value="">(Sin carrera)</option>`]
-            .concat(cars.map(c => `<option value="${c.id}" ${String(c.id)===String((aulas.find(x=>String(x.id)===String(aulaId))||{}).carrera_id||'')?'selected':''}>${escapeHtml(c.nombre)}</option>`))
-            .join('');
-        }
+        const aula = aulas.find(x => String(x.id) === tr.dataset.id) || {};
+        const c = carrerasFila[tr.dataset.id] = montarCarreras(tr.querySelector('[data-k="carreras"]'), facSel, '');
+        // Dentro de la tabla la lista se abre empujando la fila: flotando quedaría cortada por el borde de la tabla.
+        c.el.querySelector('.nc-multi-check-panel').style.position = 'static';
+        c.el.querySelector('label').remove();
+        if (facSel.value) await c.cargar(aula.carrera_ids || []);
       }
 
       tbody.querySelectorAll('button[data-act="save"]').forEach(btn => { btn.onclick = withButtonLock(btn, saveAula); });
@@ -6702,7 +6702,7 @@
         nombre,
         curso_id: Number(document.getElementById('aula_new_curso').value || 0) || null,
         facultad_id: Number(document.getElementById('aula_new_fac').value || 0) || null,
-        carrera_id: Number(document.getElementById('aula_new_car').value || 0) || null,
+        carrera_ids: carrerasNuevo.getValues(),
         // turno eliminado
       };
 
@@ -6729,7 +6729,7 @@
         nombre: tr.querySelector('input[data-k="nombre"]').value.trim(),
         curso_id: Number(tr.querySelector('select[data-k="curso_id"]').value || 0) || null,
         facultad_id: Number(tr.querySelector('select[data-k="facultad_id"]').value || 0) || null,
-        carrera_id: Number(tr.querySelector('select[data-k="carrera_id"]').value || 0) || null,
+        carrera_ids: carrerasFila[id].getValues(),
         // turno eliminado
       };
 

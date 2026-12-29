@@ -680,7 +680,7 @@ class NC_Rest {
     if (!empty($car_ids)) {
       $in = implode(',', array_map('intval', $car_ids));
       $wpdb->query("UPDATE $t_al SET carrera_id=NULL WHERE carrera_id IN ($in)");
-      $wpdb->query("UPDATE $t_aulas SET carrera_id=NULL WHERE carrera_id IN ($in)");
+      self::quitar_carreras_de_grupos($car_ids);
     }
     $wpdb->delete($t_car, ['facultad_id' => $id], ['%d']);
     $wpdb->update($t_al, ['facultad_id' => null], ['facultad_id' => $id]);
@@ -766,12 +766,11 @@ class NC_Rest {
     global $wpdb;
     $t_car   = $wpdb->prefix . 'conducta_carreras';
     $t_al    = $wpdb->prefix . 'conducta_alumnos';
-    $t_aulas = NC_DB::table_grupos();
     $id = (int)$req['id'];
     if ($id <= 0) return self::err('ID inválido.');
 
     $wpdb->update($t_al, ['carrera_id' => null], ['carrera_id' => $id]);
-    $wpdb->update($t_aulas, ['carrera_id' => null], ['carrera_id' => $id]);
+    self::quitar_carreras_de_grupos([$id]);
 
     $ok = $wpdb->delete($t_car, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
@@ -886,6 +885,39 @@ class NC_Rest {
 
   // ---------------- Aulas ----------------
 
+  /** Carreras pedidas para un grupo: carrera_ids (varias) o carrera_id (una). Descarta las que no existen. */
+  private static function carreras_de_grupo_param(array $p): array {
+    global $wpdb;
+    $raw = array_key_exists('carrera_ids', $p) ? (array) $p['carrera_ids'] : [$p['carrera_id'] ?? 0];
+    $ids = array_values(array_unique(array_filter(array_map('intval', $raw), fn($v) => $v > 0)));
+    if (!$ids) return [];
+    $existen = $wpdb->get_col("SELECT id FROM {$wpdb->prefix}conducta_carreras WHERE id IN (" . implode(',', $ids) . ')');
+    return array_values(array_intersect($ids, array_map('intval', $existen)));
+  }
+
+  /** Reemplaza las carreras de un grupo. Devuelve false si falla la base. */
+  private static function guardar_carreras_de_grupo(int $grupo_id, array $carrera_ids): bool {
+    global $wpdb;
+    $t_gc = NC_DB::table_grupo_carreras();
+    if ($wpdb->delete($t_gc, ['grupo_id' => $grupo_id], ['%d']) === false) return false;
+    foreach ($carrera_ids as $cid) {
+      if ($wpdb->insert($t_gc, ['grupo_id' => $grupo_id, 'carrera_id' => $cid], ['%d', '%d']) === false) return false;
+    }
+    return true;
+  }
+
+  /** Al borrar carreras: las saca de los grupos; si era la principal del grupo, pasa a otra de las que le quedan. */
+  private static function quitar_carreras_de_grupos(array $carrera_ids): void {
+    global $wpdb;
+    $in = implode(',', array_map('intval', $carrera_ids));
+    if ($in === '') return;
+    $t_gc = NC_DB::table_grupo_carreras();
+    $wpdb->query("DELETE FROM $t_gc WHERE carrera_id IN ($in)");
+    $wpdb->query("UPDATE " . NC_DB::table_grupos() . " g
+      SET g.carrera_id=(SELECT MIN(gc.carrera_id) FROM $t_gc gc WHERE gc.grupo_id=g.id)
+      WHERE g.carrera_id IN ($in)");
+  }
+
   public static function list_aulas(WP_REST_Request $req) {
     global $wpdb;
     $t_aul = NC_DB::table_grupos();
@@ -903,7 +935,8 @@ class NC_Rest {
     $params = [];
     if ($curso_id) { $where .= ' AND a.curso_id=%d'; $params[] = $curso_id; }
     if ($facultad_id) { $where .= ' AND a.facultad_id=%d'; $params[] = $facultad_id; }
-    if ($carrera_id) { $where .= ' AND a.carrera_id=%d'; $params[] = $carrera_id; }
+    $t_gc = NC_DB::table_grupo_carreras();
+    if ($carrera_id) { $where .= " AND EXISTS (SELECT 1 FROM $t_gc gc WHERE gc.grupo_id=a.id AND gc.carrera_id=%d)"; $params[] = $carrera_id; }
     // curso_ids=1,2: grupos de esos cursos, y los que no tienen un curso activo (p. ej. Kappa) pero sí alumnos de ellos.
     $curso_ids = NC_Rest_Asistencia::int_ids_param($req, 'curso_ids');
     if ($curso_ids) $where .= ' AND ' . NC_Rest_Asistencia::sql_grupo_en_cursos('a', $curso_ids);
@@ -929,6 +962,23 @@ class NC_Rest {
 
     $rows = $params ? $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A) : $wpdb->get_results($sql, ARRAY_A);
 
+    // Carreras de cada grupo: carrera_ids (todas) y carrera_nombre con los nombres juntos.
+    $carreras_por_grupo = [];
+    if ($rows) {
+      $in = implode(',', array_map('intval', array_column($rows, 'id')));
+      foreach ((array) $wpdb->get_results(
+        "SELECT gc.grupo_id, r.id, r.nombre FROM $t_gc gc JOIN $t_car r ON r.id=gc.carrera_id
+         WHERE gc.grupo_id IN ($in) ORDER BY r.nombre ASC", ARRAY_A) as $c) {
+        $carreras_por_grupo[(int) $c['grupo_id']][(int) $c['id']] = $c['nombre'];
+      }
+    }
+    foreach ($rows as &$row) {
+      $car = $carreras_por_grupo[(int) $row['id']] ?? [];
+      $row['carrera_ids'] = array_keys($car);
+      if ($car) $row['carrera_nombre'] = implode(', ', $car);
+    }
+    unset($row);
+
     // Enriquecer subgrupos desde conducta_subgrupos_config si el aula no tiene subgrupos definidos (por curso)
     $t_sg = $wpdb->prefix . 'conducta_subgrupos_config';
     $table_exists = $wpdb->get_var($wpdb->prepare(
@@ -937,7 +987,7 @@ class NC_Rest {
     ));
     if ($table_exists && $rows) {
       $curso_ids = array_unique(array_filter(array_column($rows, 'curso_id')));
-      $carrera_ids = array_unique(array_filter(array_column($rows, 'carrera_id')));
+      $carrera_ids = array_values(array_unique(array_merge([], ...array_column($rows, 'carrera_ids'))));
       $by_curso = [];
       $by_carrera = [];
       if ($curso_ids) {
@@ -967,8 +1017,13 @@ class NC_Rest {
         if ($sub !== '' && $sub !== null) continue;
         if (!empty($row['curso_id']) && isset($by_curso[(int)$row['curso_id']])) {
           $row['subgrupos'] = $by_curso[(int)$row['curso_id']];
-        } elseif (!empty($row['carrera_id']) && isset($by_carrera[(int)$row['carrera_id']])) {
-          $row['subgrupos'] = $by_carrera[(int)$row['carrera_id']];
+        } else {
+          // Con varias carreras, los subgrupos de todas ellas.
+          $subs = [];
+          foreach ($row['carrera_ids'] as $cid) {
+            if (isset($by_carrera[$cid])) $subs = array_merge($subs, array_map('trim', explode(',', $by_carrera[$cid])));
+          }
+          if ($subs) $row['subgrupos'] = implode(',', array_unique(array_filter($subs, 'strlen')));
         }
       }
       unset($row);
@@ -989,7 +1044,8 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
 
     $curso_id    = self::int_or_null($p['curso_id'] ?? null);
     $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
-    $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
+    $carrera_ids = self::carreras_de_grupo_param($p);
+    $carrera_id  = $carrera_ids[0] ?? null;
     $turno       = self::norm_str($p['turno'] ?? '');
     $subgrupos   = array_key_exists('subgrupos', $p) ? trim(sanitize_text_field((string) ($p['subgrupos'] ?? ''))) : null;
     if ($subgrupos !== null && $subgrupos === '') $subgrupos = null;
@@ -1010,7 +1066,8 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
     $wpdb->insert($t_aul, $insert_data, $insert_fmt);
 
     $id = (int)$wpdb->insert_id;
-    $out = ['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'turno' => $turno];
+    if (!$id || !self::guardar_carreras_de_grupo($id, $carrera_ids)) return self::db_fail('No se pudo guardar el grupo.');
+    $out = ['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'carrera_ids' => $carrera_ids, 'turno' => $turno];
     if (self::table_has_column($t_aul, 'subgrupos')) $out['subgrupos'] = $subgrupos;
     return self::ok($out, 201);
   }
@@ -1028,7 +1085,8 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
 
     $curso_id    = self::int_or_null($p['curso_id'] ?? null);
     $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
-    $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
+    $carrera_ids = self::carreras_de_grupo_param($p);
+    $carrera_id  = $carrera_ids[0] ?? null;
     $turno       = self::norm_str($p['turno'] ?? '');
     $subgrupos   = array_key_exists('subgrupos', $p) ? trim(sanitize_text_field((string) ($p['subgrupos'] ?? ''))) : null;
     if ($subgrupos !== null && $subgrupos === '') $subgrupos = null;
@@ -1040,8 +1098,9 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
       $update_fmt[] = '%s';
     }
     $wpdb->update($t_aul, $update_data, ['id' => $id], $update_fmt, ['%d']);
+    if (!self::guardar_carreras_de_grupo($id, $carrera_ids)) return self::db_fail('No se pudieron guardar las carreras del grupo.');
 
-    $out = ['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'turno' => $turno];
+    $out = ['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'carrera_ids' => $carrera_ids, 'turno' => $turno];
     if (self::table_has_column($t_aul, 'subgrupos')) $out['subgrupos'] = $subgrupos;
     return self::ok($out);
   }
@@ -1058,6 +1117,7 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
     $wpdb->update($t_al, ['aula_id' => null], ['aula_id' => $id]);
     $wpdb->update($t_eval, ['aula_id' => null], ['aula_id' => $id]);
 
+    $wpdb->delete(NC_DB::table_grupo_carreras(), ['grupo_id' => $id], ['%d']);
     $ok = $wpdb->delete($t_aul, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
     return self::ok(['ok' => true]);
