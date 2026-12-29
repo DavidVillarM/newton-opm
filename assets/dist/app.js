@@ -3081,6 +3081,58 @@
     }
   };
 
+  // Filtros Curso y Grupo de Conducta (Ver grupos y Conducta individual): varias opciones; Grupo se habilita al elegir un curso.
+  let filtrosConducta = [];
+
+  function montarFiltrosCursoGrupo(cursoId, aulaId) {
+    filtrosConducta.forEach(c => c.el._ncMultiDestroy());
+    const montar = (id, cfg) => {
+      const ctrl = window.NC_Asistencia.createMultiCheckSelect({ id, allLabel: 'Todos', options: [], ...cfg });
+      ctrl.el.style.flex = '0 0 200px';
+      ctrl.el.querySelector('label').style.marginBottom = '0';
+      document.getElementById(id).replaceWith(ctrl.el);
+      return ctrl;
+    };
+    const curso = montar(cursoId, { label: 'Curso', options: cursos, onChange: () => syncGrupos() });
+    const grupo = montar(aulaId, { label: 'Grupo' });
+    filtrosConducta = [curso, grupo];
+    const btn = grupo.el.querySelector('.nc-multi-check-btn');
+    let pedido = 0;
+
+    /** Deja solo los grupos de los cursos elegidos (los que ya estaban marcados y siguen valiendo quedan marcados). */
+    async function syncGrupos() {
+      const n = ++pedido;
+      const ids = curso.getValues();
+      let grupos = [];
+      if (ids.length) {
+        try {
+          grupos = await api('/aulas?curso_ids=' + encodeURIComponent(ids.join(',')));
+        } catch (e) {
+          toast('ERROR: ' + e.message, 'err');
+        }
+        if (n !== pedido) return;
+      }
+      grupo.setOptions(grupos);
+      btn.disabled = !ids.length;
+      btn.style.opacity = ids.length ? '' : '.55';
+      btn.style.cursor = ids.length ? 'pointer' : 'not-allowed';
+      if (!ids.length) grupo.el.querySelector('.nc-multi-check-label').textContent = 'Seleccione un curso';
+    }
+    syncGrupos();
+
+    return {
+      agregarA(qs) {
+        const c = curso.getValues(), g = grupo.getValues();
+        if (c.length) qs.set('curso_ids', c.join(','));
+        if (g.length) qs.set('aula_ids', g.join(','));
+      },
+      limpiar() {
+        curso.setValues([]);
+        syncGrupos();
+      },
+    };
+  }
+
   // ===================== VER GRUPOS (listado con filtros por aula, facultad, carrera) =====================
   // ===================== VER GRUPOS (con paginación y selección múltiple) =====================
   function renderGrupos() {
@@ -3094,14 +3146,8 @@
           <label>Buscar (nombre o CI)</label>
           <input id="g_search" placeholder="Ej: Juan / 1234567" />
         </div>
-        <div class="nc-field">
-          <label>Curso</label>
-          <select id="g_curso">${cursosOptions(true)}</select>
-        </div>
-        <div class="nc-field">
-          <label>Grupo</label>
-          <select id="g_aula">${aulasOptions(true)}</select>
-        </div>
+        <div id="g_curso"></div>
+        <div id="g_aula"></div>
         <div class="nc-field">
           <label>Facultad</label>
           <select id="g_facultad">${facultadesOptions(true)}</select>
@@ -3140,6 +3186,8 @@
       <div id="g_pagination"></div>
     `;
     view.appendChild(card);
+
+    const filtros = montarFiltrosCursoGrupo('g_curso', 'g_aula');
 
     // Sin paginación: mostrar todos los registros
     const gruposPaginator = new Paginator({
@@ -3256,15 +3304,12 @@
 
     async function runGruposSearch() {
       const search = document.getElementById('g_search').value.trim();
-      const curso_id = document.getElementById('g_curso').value;
-      const aula_id = document.getElementById('g_aula').value;
       const facultad_id = document.getElementById('g_facultad').value;
       const carrera_id = document.getElementById('g_carrera').value;
       const sort_by = document.getElementById('g_sortby').value;
       const qs = new URLSearchParams();
       if (search) qs.set('search', search);
-      if (curso_id) qs.set('curso_id', curso_id);
-      if (aula_id) qs.set('aula_id', aula_id);
+      filtros.agregarA(qs);
       if (facultad_id) qs.set('facultad_id', facultad_id);
       if (carrera_id) qs.set('carrera_id', carrera_id);
       qs.set('order_by', sort_by);
@@ -3294,8 +3339,7 @@
     });
     document.getElementById('g_btn_limpiar').onclick = () => {
       document.getElementById('g_search').value = '';
-      document.getElementById('g_curso').value = '';
-      document.getElementById('g_aula').value = '';
+      filtros.limpiar();
       document.getElementById('g_facultad').value = '';
       document.getElementById('g_carrera').innerHTML = '<option value="">Todas</option>';
       runGruposSearch();
@@ -5071,14 +5115,8 @@
           <label>Buscar (nombre o CI)</label>
           <input id="f_search" placeholder="Ej: Juan / 1234567" />
         </div>
-        <div class="nc-field">
-          <label>Curso</label>
-          <select id="f_curso">${cursosOptions(true)}</select>
-        </div>
-        <div class="nc-field">
-          <label>Grupo</label>
-          <select id="f_aula">${aulasOptions(true)}</select>
-        </div>
+        <div id="f_curso"></div>
+        <div id="f_aula"></div>
 
         <div class="nc-field">
           <label>Ordenar por</label>
@@ -5137,6 +5175,8 @@
     view.appendChild(card);
     view.appendChild(out);
 
+    const filtros = montarFiltrosCursoGrupo('f_curso', 'f_aula');
+
     // Sin paginación: mostrar todos los registros
     const listadoPaginator = new Paginator({
       itemsPerPage: 99999,
@@ -5183,8 +5223,7 @@
     }
     btnLimpiar.onclick = () => {
       document.getElementById('f_search').value = '';
-      document.getElementById('f_curso').value = '';
-      document.getElementById('f_aula').value = '';
+      filtros.limpiar();
       document.getElementById('f_sortby').value = 'apellido';
       document.getElementById('f_order').value = 'ASC';
       runListadoSearch();
@@ -5289,15 +5328,12 @@
 
     async function runListadoSearch() {
       const search = document.getElementById('f_search').value.trim();
-      const curso_id = document.getElementById('f_curso').value;
-      const aula_id = document.getElementById('f_aula').value;
       const sort_by = document.getElementById('f_sortby').value;
       const order = document.getElementById('f_order').value;
 
       const qs = new URLSearchParams();
       if (search) qs.set('search', search);
-      if (curso_id) qs.set('curso_id', curso_id);
-      if (aula_id) qs.set('aula_id', aula_id);
+      filtros.agregarA(qs);
       if (sort_by) qs.set('sort_by', sort_by);
       if (order) qs.set('order', order);
 

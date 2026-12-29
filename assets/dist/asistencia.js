@@ -175,6 +175,8 @@
     if (opts.fecha_desde) parts.push('fecha_desde=' + encodeURIComponent(opts.fecha_desde));
     if (opts.fecha_hasta) parts.push('fecha_hasta=' + encodeURIComponent(opts.fecha_hasta));
     if (opts.materia_id) parts.push('materia_id=' + encodeURIComponent(opts.materia_id));
+    if (opts.materia_ids && opts.materia_ids.length) parts.push('materia_ids=' + encodeURIComponent(opts.materia_ids.join(',')));
+    if (opts.grupo_ids && opts.grupo_ids.length) parts.push('grupo_ids=' + encodeURIComponent(opts.grupo_ids.join(',')));
     const grupoId = opts.grupo_id || opts.aula_id;
     if (grupoId) {
       parts.push('grupo_id=' + encodeURIComponent(grupoId));
@@ -208,6 +210,10 @@
     if (o.materia_id) {
       const mid = Number(o.materia_id);
       out = out.filter(s => Number(s.materia_id) === mid);
+    }
+    if (o.materia_ids && o.materia_ids.length) out = out.filter(s => o.materia_ids.includes(Number(s.materia_id)));
+    if (o.grupo_ids && o.grupo_ids.length) {
+      out = out.filter(s => o.grupo_ids.includes(Number(s.grupo_id)) || o.grupo_ids.includes(Number(s.aula_id)));
     }
     const gid = o.grupo_id || o.aula_id;
     if (gid) {
@@ -3005,7 +3011,11 @@
     contentEl.innerHTML = '<div class="nc-card"><p>Cargando...</p></div>';
     let materias = [], aulas = [];
     try {
-      const [matRes, aulasRes] = await Promise.all([api('/materias'), api('/aulas')]);
+      const [matRes, aulasRes] = await Promise.all([
+        // Un docente recibe solo sus materias y grupos, más los de las listas que registró.
+        api('/materias?mis_materias=1'),
+        api('/aulas?mis_cursos=1&registradas=1'),
+      ]);
       materias = (matRes && matRes.items) ? matRes.items : [];
       aulas = Array.isArray(aulasRes) ? aulasRes : (aulasRes && aulasRes.items ? aulasRes.items : []);
     } catch (_) {}
@@ -3062,14 +3072,8 @@
             <label>Hasta</label>
             <input type="date" id="nc-asis-mis-to" value="${toStr}" />
           </div>
-          <div class="nc-field">
-            <label>Materia</label>
-            <select id="nc-asis-mis-materia"><option value="">Todas</option>${materias.map(m => '<option value="' + m.id + '">' + escapeHtml(m.nombre) + '</option>').join('')}</select>
-          </div>
-          <div class="nc-field">
-            <label>Grupo</label>
-            <select id="nc-asis-mis-aula"><option value="">Todas</option>${aulasGrupoMis.map(a => '<option value="' + a.id + '">' + escapeHtml(aulaGrupoOptionLabel(a)) + '</option>').join('')}</select>
-          </div>
+          <div id="nc-asis-mis-materia"></div>
+          <div id="nc-asis-mis-aula"></div>
           <div class="nc-field" style="flex:1;min-width:180px">
             <label>Buscar</label>
             <input type="search" id="nc-asis-mis-search" placeholder="Materia, grupo…" />
@@ -3080,12 +3084,24 @@
       </div>
     `;
 
+    // Materia y Grupo: se pueden marcar varias opciones.
+    function mountMisFiltro(id, label, allLabel, options) {
+      const ctrl = createMultiCheckSelect({ id, label, allLabel, options, onChange: () => scheduleMisLoad() });
+      ctrl.el.style.flex = '0 0 200px';
+      ctrl.el.querySelector('label').style.marginBottom = '0';
+      contentEl.querySelector('#' + id).replaceWith(ctrl.el);
+      return ctrl;
+    }
+    const misMateria = mountMisFiltro('nc-asis-mis-materia', 'Materia', 'Todas', materias);
+    const misGrupo = mountMisFiltro('nc-asis-mis-aula', 'Grupo', 'Todos',
+      aulasGrupoMis.map(a => ({ id: a.id, nombre: aulaGrupoOptionLabel(a) })));
+
     function getMisFilters() {
       return {
         fecha_desde: (contentEl.querySelector('#nc-asis-mis-from') || {}).value || '',
         fecha_hasta: (contentEl.querySelector('#nc-asis-mis-to') || {}).value || '',
-        materia_id: (contentEl.querySelector('#nc-asis-mis-materia') || {}).value || '',
-        aula_id: (contentEl.querySelector('#nc-asis-mis-aula') || {}).value || '',
+        materia_ids: misMateria.getValues(),
+        grupo_ids: misGrupo.getValues(),
         search: (contentEl.querySelector('#nc-asis-mis-search') || {}).value || '',
       };
     }
@@ -3171,8 +3187,6 @@
     if (btnBuscar) btnBuscar.onclick = withButtonLock(btnBuscar, loadMis, { loadingText: 'Buscando...' });
     const misFrom = contentEl.querySelector('#nc-asis-mis-from');
     const misTo = contentEl.querySelector('#nc-asis-mis-to');
-    const misMat = contentEl.querySelector('#nc-asis-mis-materia');
-    const misAula = contentEl.querySelector('#nc-asis-mis-aula');
     const misSearch = contentEl.querySelector('#nc-asis-mis-search');
     let misSearchTimer = null;
     function scheduleMisLoad() {
@@ -3181,8 +3195,6 @@
     }
     if (misFrom) misFrom.addEventListener('change', loadMis);
     if (misTo) misTo.addEventListener('change', loadMis);
-    if (misMat) misMat.addEventListener('change', loadMis);
-    if (misAula) misAula.addEventListener('change', loadMis);
     if (misSearch) misSearch.addEventListener('input', scheduleMisLoad);
     loadMis();
   }
@@ -3659,7 +3671,7 @@
     function renderPanel() {
       const rows = [
         `<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid #f0f0f0">
-          <input type="checkbox" class="nc-multi-check-all" ${selected.size === 0 ? 'checked' : ''} />
+          <input type="checkbox" class="nc-multi-check-all" style="width:auto;min-width:0" ${selected.size === 0 ? 'checked' : ''} />
           <span>${escapeHtml(allLabel)}</span>
         </label>`,
       ];
@@ -3668,7 +3680,7 @@
         if (!oid) return;
         const checked = selected.has(oid) ? 'checked' : '';
         rows.push(`<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px">
-          <input type="checkbox" class="nc-multi-check-item" value="${oid}" ${checked} />
+          <input type="checkbox" class="nc-multi-check-item" style="width:auto;min-width:0" value="${oid}" ${checked} />
           <span>${escapeHtml(o.nombre || o.label || String(oid))}</span>
         </label>`);
       });
@@ -3754,8 +3766,8 @@
     let aulas = [], cursos = [], materias = [], facultades = [], carreras = [];
     try {
       const [aulasRes, cursosRes, matRes, facRes, carRes] = await Promise.all([
-        api('/aulas'),
-        api('/cursos'),
+        api('/aulas?mis_cursos=1'), // un docente recibe solo sus grupos y cursos
+        api('/cursos?mis_cursos=1'),
         api('/materias?activo=1'),
         api('/facultades'),
         api('/carreras'),
@@ -3791,6 +3803,7 @@
           <button type="button" class="nc-btn" id="nc-asis-list-export-csv" style="background:#fff;color:#2e7d32;border:1px solid #2e7d32;padding:8px 20px">Exportar asistencias CSV</button>
           <button type="button" class="nc-btn" id="nc-asis-list-export-xlsx" style="background:#1b5e20;color:#fff;border:1px solid #1b5e20;padding:8px 20px" title="Excel con fondo verde (Sí) y rojo (No)">Exportar Excel (colores)</button>
         </div>
+        <p id="nc-asis-list-mis-cursos" style="display:none;margin:0 0 12px;color:#555"></p>
         <div id="nc-asis-list-table-wrap"></div>
       </div>
     `;
@@ -4105,6 +4118,15 @@
       try {
         const res = await api('/asistencia/lista-alumnos' + q);
         allItems = (res && res.items) ? res.items : [];
+        // Solo para docentes: el servidor limita la lista a los cursos de sus materias.
+        const misCursos = (res && Array.isArray(res.mis_cursos)) ? res.mis_cursos : null;
+        const misCursosEl = contentEl.querySelector('#nc-asis-list-mis-cursos');
+        if (misCursos && misCursosEl) {
+          misCursosEl.style.display = '';
+          misCursosEl.textContent = misCursos.length
+            ? 'Se muestran solo los alumnos de sus cursos: ' + misCursos.join(', ') + '.'
+            : 'Todavía no tiene cursos: ninguna de sus materias está asignada a un curso activo. Consulte con administración.';
+        }
         const sortFn = (a, b) => {
           if (listSortBy === 'pct-asc' || listSortBy === 'pct-desc') {
             const pa = Number(a.porcentaje ?? 0);
@@ -7621,5 +7643,5 @@
     },
   });
 
-  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno };
+  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno, createMultiCheckSelect };
 })();

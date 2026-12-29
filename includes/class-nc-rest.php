@@ -140,7 +140,7 @@ class NC_Rest {
       [
         'methods'             => WP_REST_Server::EDITABLE,
         'callback'            => [__CLASS__, 'update_aula'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_manage_subgrupos_config'],
       ],
       [
         'methods'             => WP_REST_Server::DELETABLE,
@@ -795,10 +795,10 @@ class NC_Rest {
             FROM $t_cur c
             LEFT JOIN $t_fac f ON f.id=c.facultad_id
             LEFT JOIN $t_car r ON r.id=c.carrera_id";
-    if (!$show_all) {
-      $sql .= " WHERE c.activo=1";
-    }
-    $sql .= " ORDER BY c.nombre ASC";
+    $where = $show_all ? '1=1' : 'c.activo=1';
+    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
+    if ($mis_cursos !== null) $where .= $mis_cursos ? ' AND c.id IN (' . implode(',', $mis_cursos) . ')' : ' AND 1=0';
+    $sql .= " WHERE $where ORDER BY c.nombre ASC";
 
     $rows = $wpdb->get_results($sql, ARRAY_A);
     return self::ok($rows);
@@ -904,6 +904,16 @@ class NC_Rest {
     if ($curso_id) { $where .= ' AND a.curso_id=%d'; $params[] = $curso_id; }
     if ($facultad_id) { $where .= ' AND a.facultad_id=%d'; $params[] = $facultad_id; }
     if ($carrera_id) { $where .= ' AND a.carrera_id=%d'; $params[] = $carrera_id; }
+    // curso_ids=1,2: grupos de esos cursos, y los que no tienen un curso activo (p. ej. Kappa) pero sí alumnos de ellos.
+    $curso_ids = NC_Rest_Asistencia::int_ids_param($req, 'curso_ids');
+    if ($curso_ids) $where .= ' AND ' . NC_Rest_Asistencia::sql_grupo_en_cursos('a', $curso_ids);
+    $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
+    if ($mis_cursos !== null) {
+      $mis_grupos = NC_Rest_Asistencia::sql_grupo_en_cursos('a', $mis_cursos);
+      // registradas=1 (Mis asistencias): también los grupos de las listas que registró.
+      if ($req->get_param('registradas')) $mis_grupos = "($mis_grupos OR " . NC_Rest_Asistencia::sql_grupo_registrado('a') . ')';
+      $where .= ' AND ' . $mis_grupos;
+    }
 
     $sel_subgrupos = self::table_has_column($t_aul, 'subgrupos') ? ', a.subgrupos' : '';
     $sql = "SELECT a.id, a.nombre, a.turno, a.activo, a.curso_id, a.facultad_id, a.carrera_id{$sel_subgrupos},
@@ -1353,6 +1363,14 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
 
     $where = 'a.activo=1';
     $params = [];
+    // Varios cursos y grupos: curso_ids=1,2 (alumnos de esos cursos o de sus grupos) y aula_ids=1,2.
+    $curso_ids = NC_Rest_Asistencia::int_ids_param($req, 'curso_ids');
+    if ($curso_ids) $where .= ' AND ' . NC_Rest_Asistencia::sql_alumno_en_cursos($curso_ids);
+    $aula_ids = NC_Rest_Asistencia::int_ids_param($req, 'aula_ids');
+    if ($aula_ids) {
+      $g_in = implode(',', $aula_ids);
+      $where .= " AND (a.grupo_id IN ($g_in) OR a.aula_id IN ($g_in) OR EXISTS (SELECT 1 FROM $t_al_a gm WHERE gm.alumno_id=a.id AND gm.aula_id IN ($g_in) AND gm.activo=1))";
+    }
     $join_course = '';
     $join_aula = '';
     $curso_expr = 'a.curso_id';
