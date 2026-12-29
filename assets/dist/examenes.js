@@ -56,6 +56,9 @@
   /** Refresco sub-pestaña desde handlers fuera del closure de render (p. ej. tras crear examen). */
   let switchExamSubTab = function () {};
 
+  /** Quita el listener del desplegable Grupo de "Ver puntajes" anterior al volver a dibujar la pantalla. */
+  let destroyVerGrupo = null;
+
   function render(container, opts) {
     opts = opts || {};
     if (!container) return;
@@ -720,19 +723,13 @@
             </datalist>
           </div>
           <div class="nc-field">
-            <label>Grupo</label>
-            <select id="nc-ex-ver-grupo" style="padding:8px;min-width:170px;border:1px solid #ddd;border-radius:4px">
-              <option value="">Todos</option>
-              ${(aulas || []).map(g => '<option value="' + g.id + '">' + escapeHtml(g.nombre || '') + '</option>').join('')}
-            </select>
-          </div>
-          <div class="nc-field">
             <label>Curso</label>
             <select id="nc-ex-ver-curso" style="padding:8px;min-width:170px;border:1px solid #ddd;border-radius:4px">
               <option value="">Todos</option>
               ${(cursos || []).map(c => '<option value="' + c.id + '">' + escapeHtml(c.nombre || '') + '</option>').join('')}
             </select>
           </div>
+          <div id="nc-ex-ver-grupo"></div>
           <div class="nc-field">
             <label>Exámen</label>
             <select id="nc-ex-ver-examen" style="padding:8px;min-width:220px;border:1px solid #ddd;border-radius:4px">
@@ -764,6 +761,35 @@
         <div id="nc-ex-ver-table-wrap"><p style="opacity:.75;margin:0">Aplique filtros y presione Buscar.</p></div>
         <div id="nc-ex-ver-student-wrap" style="margin-top:16px"></div>
       </div>`;
+
+    // Grupo depende de Curso: sin curso queda deshabilitado; con curso ofrece solo sus grupos (se pueden marcar varios).
+    const cursoSel = contentEl.querySelector('#nc-ex-ver-curso');
+    if (destroyVerGrupo) destroyVerGrupo();
+    const grupoCtrl = window.NC_Asistencia.createMultiCheckSelect({ id: 'nc-ex-ver-grupo', label: 'Grupo', allLabel: 'Todos', options: [] });
+    destroyVerGrupo = grupoCtrl.el._ncMultiDestroy;
+    grupoCtrl.el.style.flex = '0 0 200px';
+    grupoCtrl.el.querySelector('label').style.marginBottom = '0';
+    contentEl.querySelector('#nc-ex-ver-grupo').replaceWith(grupoCtrl.el);
+    const grupoBtn = grupoCtrl.el.querySelector('.nc-multi-check-btn');
+    const cursosActivos = new Set(cursos.map(c => String(c.id)));
+
+    /** Grupos del curso, más los que no tienen un curso activo (p. ej. Kappa o Lambda) pero tienen alumnos de ese curso. */
+    function gruposDeCurso(cursoId) {
+      const conAlumnos = new Set(alumnos.filter(a => String(a.curso_id || '') === cursoId).map(a => String(a.aula_id || '')));
+      return aulas.filter(g => String(g.curso_id || '') === cursoId
+        || (!cursosActivos.has(String(g.curso_id || '')) && conAlumnos.has(String(g.id))));
+    }
+
+    function syncGrupos() {
+      const cursoId = cursoSel.value;
+      grupoCtrl.setOptions(cursoId ? gruposDeCurso(cursoId) : [], { keepSelection: false });
+      grupoBtn.disabled = !cursoId;
+      grupoBtn.style.opacity = cursoId ? '' : '.55';
+      grupoBtn.style.cursor = cursoId ? 'pointer' : 'not-allowed';
+      if (!cursoId) grupoCtrl.el.querySelector('.nc-multi-check-label').textContent = 'Seleccione un curso';
+    }
+    cursoSel.onchange = syncGrupos;
+    syncGrupos();
 
     function resolveAlumnoIdBySearch() {
       const val = (contentEl.querySelector('#nc-ex-ver-alumno-search').value || '').trim().toLowerCase();
@@ -957,7 +983,7 @@
       async () => {
         const alumno_id = resolveAlumnoIdBySearch();
         const curso_id = contentEl.querySelector('#nc-ex-ver-curso').value;
-        const aula_id = contentEl.querySelector('#nc-ex-ver-grupo').value;
+        const aula_ids = grupoCtrl.getValues();
         const examen_id = contentEl.querySelector('#nc-ex-ver-examen').value;
         const tipo_ex = contentEl.querySelector('#nc-ex-ver-tipo').value;
         const order = contentEl.querySelector('#nc-ex-ver-order').value;
@@ -966,7 +992,7 @@
         let q = '';
         if (alumno_id) q += '&alumno_id=' + encodeURIComponent(alumno_id);
         if (curso_id) q += '&curso_id=' + encodeURIComponent(curso_id);
-        if (aula_id) q += '&aula_id=' + encodeURIComponent(aula_id);
+        if (aula_ids.length) q += '&aula_ids=' + encodeURIComponent(aula_ids.join(','));
         if (examen_id) q += '&examen_id=' + encodeURIComponent(examen_id);
         if (tipo_ex) q += '&tipo=' + encodeURIComponent(tipo_ex);
         if (fecha_desde) q += '&fecha_desde=' + encodeURIComponent(fecha_desde);

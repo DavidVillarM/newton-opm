@@ -3659,7 +3659,7 @@
     function renderPanel() {
       const rows = [
         `<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px;border-bottom:1px solid #f0f0f0">
-          <input type="checkbox" class="nc-multi-check-all" ${selected.size === 0 ? 'checked' : ''} />
+          <input type="checkbox" class="nc-multi-check-all" style="width:auto;min-width:0" ${selected.size === 0 ? 'checked' : ''} />
           <span>${escapeHtml(allLabel)}</span>
         </label>`,
       ];
@@ -3668,7 +3668,7 @@
         if (!oid) return;
         const checked = selected.has(oid) ? 'checked' : '';
         rows.push(`<label style="display:flex;align-items:center;gap:8px;padding:7px 12px;cursor:pointer;font-size:13px">
-          <input type="checkbox" class="nc-multi-check-item" value="${oid}" ${checked} />
+          <input type="checkbox" class="nc-multi-check-item" style="width:auto;min-width:0" value="${oid}" ${checked} />
           <span>${escapeHtml(o.nombre || o.label || String(oid))}</span>
         </label>`);
       });
@@ -7621,5 +7621,5 @@
     },
   });
 
-  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno };
+  window.NC_Asistencia = { render, renderMaterias: renderMateriasAdmin, switchSub, openEditarSesionModal, openModalAlumno, createMultiCheckSelect };
 })();

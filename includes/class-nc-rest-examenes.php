@@ -1064,7 +1064,9 @@ class NC_Rest_Examenes {
     $materia_id = self::int_or_null($req->get_param('materia_id'));
     $tema_id = self::int_or_null($req->get_param('tema_id'));
     $curso_id = self::int_or_null($req->get_param('curso_id'));
-    $aula_id = self::int_or_null($req->get_param('aula_id'));
+    // Uno o varios grupos: aula_ids=1,2 (o aula_id=1).
+    $aula_ids = array_values(array_filter(array_map('intval', explode(',', (string) $req->get_param('aula_ids')))));
+    if (!$aula_ids && ($aula_id = self::int_or_null($req->get_param('aula_id')))) $aula_ids = [$aula_id];
     $examen_id = self::int_or_null($req->get_param('examen_id'));
     $fecha_desde = self::norm_str($req->get_param('fecha_desde'));
     $fecha_hasta = self::norm_str($req->get_param('fecha_hasta'));
@@ -1072,8 +1074,22 @@ class NC_Rest_Examenes {
     if ($alumno_id) { $where .= ' AND p.alumno_id=%d'; $params[] = $alumno_id; }
     if ($materia_id) { $where .= ' AND p.materia_id=%d'; $params[] = $materia_id; }
     if ($tema_id) { $where .= ' AND p.tema_id=%d'; $params[] = $tema_id; }
-    if ($curso_id) { $where .= ' AND e.curso_id=%d'; $params[] = $curso_id; }
-    if ($aula_id) { $where .= ' AND a.aula_id=%d'; $params[] = $aula_id; }
+    if ($curso_id) {
+      // Exámenes de ese curso; y si el examen no tiene un curso activo, los puntajes de los alumnos de ese curso.
+      $t_ec = $wpdb->prefix . 'conducta_examen_clasificacion';
+      $t_ac = $wpdb->prefix . 'conducta_alumno_cursos';
+      $where .= " AND (e.curso_id=%d
+        OR EXISTS (SELECT 1 FROM $t_ec ec WHERE ec.examen_id=e.id AND ec.tipo='curso' AND ec.ref_id=%d)
+        OR (NOT EXISTS (SELECT 1 FROM $t_cur ca WHERE ca.id=e.curso_id AND ca.activo=1) AND (
+          a.curso_id=%d
+          OR EXISTS (SELECT 1 FROM $t_ac ac WHERE ac.alumno_id=a.id AND ac.activo=1 AND ac.curso_id=%d)
+          OR EXISTS (SELECT 1 FROM $t_aul ga WHERE ga.id=a.aula_id AND ga.curso_id=%d))))";
+      array_push($params, $curso_id, $curso_id, $curso_id, $curso_id, $curso_id);
+    }
+    if ($aula_ids) {
+      $where .= ' AND a.aula_id IN (' . implode(',', array_fill(0, count($aula_ids), '%d')) . ')';
+      $params = array_merge($params, $aula_ids);
+    }
     if ($examen_id) { $where .= ' AND p.examen_id=%d'; $params[] = $examen_id; }
     if ($fecha_desde !== '') { $where .= ' AND e.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND e.fecha<=%s'; $params[] = $fecha_hasta; }
