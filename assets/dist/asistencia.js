@@ -3791,6 +3791,7 @@
           <button type="button" class="nc-btn" id="nc-asis-list-export-csv" style="background:#fff;color:#2e7d32;border:1px solid #2e7d32;padding:8px 20px">Exportar asistencias CSV</button>
           <button type="button" class="nc-btn" id="nc-asis-list-export-xlsx" style="background:#1b5e20;color:#fff;border:1px solid #1b5e20;padding:8px 20px" title="Excel con fondo verde (Sí) y rojo (No)">Exportar Excel (colores)</button>
         </div>
+        <p id="nc-asis-list-mis-cursos" style="display:none;margin:0 0 12px;color:#555"></p>
         <div id="nc-asis-list-table-wrap"></div>
       </div>
     `;
@@ -4105,6 +4106,15 @@
       try {
         const res = await api('/asistencia/lista-alumnos' + q);
         allItems = (res && res.items) ? res.items : [];
+        // Solo para docentes: el servidor limita la lista a los cursos de sus materias.
+        const misCursos = (res && Array.isArray(res.mis_cursos)) ? res.mis_cursos : null;
+        const misCursosEl = contentEl.querySelector('#nc-asis-list-mis-cursos');
+        if (misCursos && misCursosEl) {
+          misCursosEl.style.display = '';
+          misCursosEl.textContent = misCursos.length
+            ? 'Se muestran solo los alumnos de sus cursos: ' + misCursos.join(', ') + '.'
+            : 'Todavía no tiene cursos: ninguna de sus materias está asignada a un curso activo. Consulte con administración.';
+        }
         const sortFn = (a, b) => {
           if (listSortBy === 'pct-asc' || listSortBy === 'pct-desc') {
             const pa = Number(a.porcentaje ?? 0);

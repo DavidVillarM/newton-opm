@@ -160,6 +160,20 @@ class NC_Roles {
     return self::user_is_admin($user_id);
   }
 
+  /**
+   * Docente sin permisos administrativos: solo ve a los alumnos de sus cursos.
+   * Funcionarios de oficina y administradores no tienen ese límite.
+   */
+  public static function user_is_solo_docente(): bool {
+    if (!is_user_logged_in() || self::user_is_admin()) return false;
+    foreach ((array) wp_get_current_user()->roles as $slug) {
+      if (strtolower((string) $slug) === 'docente') return true;
+      $nombre = wp_roles()->roles[$slug]['name'] ?? '';
+      if (strtolower((string) $nombre) === 'docente') return true;
+    }
+    return false;
+  }
+
   /** Docente o funcionario de oficina (solo pueden editar/eliminar lo que ellos registraron). */
   public static function user_is_docente_or_oficina(?int $user_id = null): bool {
     if (!is_user_logged_in() && !$user_id) return false;

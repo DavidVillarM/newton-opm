@@ -140,7 +140,7 @@ class NC_Rest {
       [
         'methods'             => WP_REST_Server::EDITABLE,
         'callback'            => [__CLASS__, 'update_aula'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_manage_subgrupos_config'],
       ],
       [
         'methods'             => WP_REST_Server::DELETABLE,

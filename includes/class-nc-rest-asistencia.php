@@ -28,6 +28,59 @@ class NC_Rest_Asistencia {
     return NC_Roles::user_can_access();
   }
 
+  /** Cambios que definen qué alumnos ve cada docente (materias de docentes, cursos y alumnos): solo administradores. */
+  public static function can_admin(): bool {
+    return NC_Roles::user_is_admin();
+  }
+
+  /** Historial de asistencia de un alumno: un docente solo puede ver el de los alumnos de sus cursos. */
+  public static function can_view_alumno(WP_REST_Request $req): bool {
+    if (!self::can_access()) return false;
+    if (!NC_Roles::user_is_solo_docente()) return true;
+    global $wpdb;
+    $t_al = $wpdb->prefix . 'conducta_alumnos';
+    return (bool) $wpdb->get_var($wpdb->prepare(
+      "SELECT 1 FROM $t_al a WHERE a.id=%d AND ", (int) $req['id']
+    ) . self::sql_alumno_en_cursos(array_keys(self::cursos_de_docente(get_current_user_id()))));
+  }
+
+  /**
+   * Cursos activos de un docente: todos los que tienen alguna de sus materias activas
+   * (misma regla que el perfil del docente). [curso_id => nombre]
+   */
+  private static function cursos_de_docente(int $user_id): array {
+    global $wpdb;
+    $p = $wpdb->prefix . 'conducta_';
+    $rows = $wpdb->get_results($wpdb->prepare(
+      "SELECT DISTINCT c.id, c.nombre
+       FROM {$p}materia_docentes md
+       INNER JOIN {$p}materias m ON m.id = md.materia_id AND m.activo = 1
+       INNER JOIN {$p}curso_materias cm ON cm.materia_id = m.id
+       INNER JOIN {$p}cursos c ON c.id = cm.curso_id AND c.activo = 1
+       WHERE md.user_id = %d AND md.activo = 1
+       ORDER BY c.nombre",
+      $user_id
+    ), ARRAY_A);
+    $out = [];
+    foreach ((array) $rows as $r) $out[(int) $r['id']] = (string) $r['nombre'];
+    return $out;
+  }
+
+  /** Condición SQL: el alumno `a` está inscripto en alguno de esos cursos, o en un grupo activo de esos cursos. */
+  private static function sql_alumno_en_cursos(array $curso_ids): string {
+    $ids = implode(',', array_filter(array_map('intval', $curso_ids)));
+    if ($ids === '') return '1=0';
+    global $wpdb;
+    $t_al_c = $wpdb->prefix . 'conducta_alumno_cursos';
+    $t_al_a = $wpdb->prefix . 'conducta_alumno_aulas';
+    $t_aul  = NC_DB::table_grupos();
+    return "(a.curso_id IN ($ids)
+      OR EXISTS (SELECT 1 FROM $t_al_c dc WHERE dc.alumno_id=a.id AND dc.activo=1 AND dc.curso_id IN ($ids))
+      OR EXISTS (SELECT 1 FROM $t_aul dg WHERE dg.activo=1 AND dg.curso_id IN ($ids) AND (
+        dg.id=a.grupo_id OR dg.id=a.aula_id
+        OR EXISTS (SELECT 1 FROM $t_al_a da WHERE da.alumno_id=a.id AND da.aula_id=dg.id AND da.activo=1))))";
+  }
+
   /** Usuario puede editar/eliminar cualquier asistencia (no docente / no funcionario de oficina). */
   public static function can_manage_attendance() {
     return NC_Roles::user_can_manage_all_attendance();
@@ -301,14 +354,14 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::CREATABLE,
         'callback'            => [__CLASS__, 'add_materia_docente'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_admin'],
       ],
     ]);
     register_rest_route($ns, '/materias/(?P<id>\d+)/docentes/(?P<user_id>\d+)', [
       [
         'methods'             => WP_REST_Server::DELETABLE,
         'callback'            => [__CLASS__, 'remove_materia_docente'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_admin'],
       ],
     ]);
 
@@ -436,7 +489,7 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::CREATABLE,
         'callback'            => [__CLASS__, 'alumno_materias_set'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_admin'],
       ],
     ]);
     register_rest_route($ns, '/asistencia/cursos/(?P<id>\d+)/materias', [
@@ -448,7 +501,7 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::CREATABLE,
         'callback'            => [__CLASS__, 'curso_materias_set'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_admin'],
       ],
     ]);
     register_rest_route($ns, '/asistencia/cursos/(?P<id>\d+)/materias/aplicar', [
@@ -491,7 +544,7 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::READABLE,
         'callback'            => [__CLASS__, 'historial_alumno'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_view_alumno'],
         'args'                => [
           'fecha_desde' => ['type' => 'string', 'required' => false],
           'fecha_hasta' => ['type' => 'string', 'required' => false],
@@ -586,14 +639,14 @@ class NC_Rest_Asistencia {
       [
         'methods'             => WP_REST_Server::READABLE,
         'callback'            => [__CLASS__, 'export_alumno_historial_csv'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_view_alumno'],
       ],
     ]);
     register_rest_route($ns, '/asistencia/alumno/(?P<id>\d+)/export/pdf', [
       [
         'methods'             => WP_REST_Server::READABLE,
         'callback'            => [__CLASS__, 'export_alumno_historial_pdf'],
-        'permission_callback' => [__CLASS__, 'can_access'],
+        'permission_callback' => [__CLASS__, 'can_view_alumno'],
       ],
     ]);
     register_rest_route($ns, '/asistencia/lista-alumnos/export/xlsx', [
@@ -2223,6 +2276,13 @@ class NC_Rest_Asistencia {
 
     $where = 'a.activo=1';
     $params = [];
+    // Docentes: solo alumnos de sus cursos. Se informan los cursos para mostrarlos en la pantalla.
+    $extra = [];
+    if (NC_Roles::user_is_solo_docente()) {
+      $mis_cursos = self::cursos_de_docente(get_current_user_id());
+      $where .= ' AND ' . self::sql_alumno_en_cursos(array_keys($mis_cursos));
+      $extra['mis_cursos'] = array_values($mis_cursos);
+    }
     $has_grupo_col = ((int) $wpdb->get_var($wpdb->prepare(
       "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'grupo_id'",
       $t_al
@@ -2322,7 +2382,7 @@ class NC_Rest_Asistencia {
             WHERE $where
             ORDER BY a.apellidos ASC, a.nombres ASC";
     $alumnos = $params ? $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A) : $wpdb->get_results($sql, ARRAY_A);
-    if (!$alumnos) return self::ok(['items' => []]);
+    if (!$alumnos) return self::ok(['items' => []] + $extra);
 
     $alumno_ids = array_column($alumnos, 'id');
     $ph = implode(',', array_map('intval', $alumno_ids));
@@ -2354,7 +2414,7 @@ class NC_Rest_Asistencia {
       $a['porcentaje'] = $st[0] > 0 ? round(100 * $st[1] / $st[0], 1) : 0;
     }
     unset($a);
-    return self::ok(['items' => $alumnos]);
+    return self::ok(['items' => $alumnos] + $extra);
   }
 
   /** GET /asistencia/alumnos/:id/materias — materias en las que está inscrito el alumno (CASS). */
