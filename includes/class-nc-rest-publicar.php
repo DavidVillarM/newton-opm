@@ -454,7 +454,7 @@ class NC_Rest_Publicar {
   }
 
   /**
-   * Cursos activos, cada uno con las facultades y carreras que tiene (las del curso, si las tiene, y las de
+   * Cursos activos, cada uno con las facultades y carreras que tiene (la del curso, si la tiene, y las de
    * sus alumnos activos), más todas las facultades y carreras activas. Lo usa nw-sys para clasificar.
    */
   public static function opciones_clasificacion() {
@@ -462,7 +462,7 @@ class NC_Rest_Publicar {
     $t_cur = self::t('cursos');
     $t_al = self::t('alumnos');
     $t_ac = self::t('alumno_cursos');
-    $cursos = (array) $wpdb->get_results("SELECT id, nombre, carrera_id FROM $t_cur WHERE activo=1 ORDER BY nombre", ARRAY_A);
+    $cursos = (array) $wpdb->get_results("SELECT id, nombre, facultad_id, carrera_id FROM $t_cur WHERE activo=1 ORDER BY nombre", ARRAY_A);
     $lazos = (array) $wpdb->get_results(
       "SELECT x.curso_id, a.facultad_id, a.carrera_id, COUNT(DISTINCT a.id) n FROM (
          SELECT id AS alumno_id, curso_id FROM $t_al WHERE activo=1 AND curso_id IS NOT NULL
@@ -476,14 +476,12 @@ class NC_Rest_Publicar {
       if ($l['carrera_id']) $por[$c]['k'][(int) $l['carrera_id']] = true;
       $por[$c]['n'] = ($por[$c]['n'] ?? 0) + (int) $l['n'];
     }
-    foreach ((array) $wpdb->get_results("SELECT curso_id, facultad_id FROM " . NC_DB::table_curso_facultades(), ARRAY_A) as $l) {
-      $por[(int) $l['curso_id']]['f'][(int) $l['facultad_id']] = true;
-    }
     $out = [];
     foreach ($cursos as $c) {
       $id = (int) $c['id'];
       $f = array_keys($por[$id]['f'] ?? []);
       $k = array_keys($por[$id]['k'] ?? []);
+      if ($c['facultad_id']) $f[] = (int) $c['facultad_id'];
       if ($c['carrera_id']) $k[] = (int) $c['carrera_id'];
       $out[] = ['id' => $id, 'nombre' => $c['nombre'], 'alumnos' => (int) ($por[$id]['n'] ?? 0),
                 'facultades' => array_values(array_unique($f)), 'carreras' => array_values(array_unique($k))];

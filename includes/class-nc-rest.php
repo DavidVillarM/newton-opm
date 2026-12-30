@@ -685,7 +685,6 @@ class NC_Rest {
     $wpdb->delete($t_car, ['facultad_id' => $id], ['%d']);
     $wpdb->update($t_al, ['facultad_id' => null], ['facultad_id' => $id]);
     $wpdb->update($t_aulas, ['facultad_id' => null], ['facultad_id' => $id]);
-    self::quitar_vinculos(NC_DB::table_curso_facultades(), 'curso_id', 'facultad_id', $wpdb->prefix . 'conducta_cursos', [$id]);
 
     $ok = $wpdb->delete($t_fac, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
@@ -800,20 +799,7 @@ class NC_Rest {
     if ($mis_cursos !== null) $where .= $mis_cursos ? ' AND c.id IN (' . implode(',', $mis_cursos) . ')' : ' AND 1=0';
     $sql .= " WHERE $where ORDER BY c.nombre ASC";
 
-    $rows = $wpdb->get_results($sql, ARRAY_A) ?: [];
-    // Facultades de cada curso: facultad_ids (todas) y facultad_nombre con los nombres juntos.
-    $facs = [];
-    foreach ((array) $wpdb->get_results(
-      "SELECT cf.curso_id, f.id, f.nombre FROM " . NC_DB::table_curso_facultades() . " cf
-       JOIN $t_fac f ON f.id=cf.facultad_id ORDER BY f.nombre ASC", ARRAY_A) as $f) {
-      $facs[(int) $f['curso_id']][(int) $f['id']] = $f['nombre'];
-    }
-    foreach ($rows as &$row) {
-      $de_curso = $facs[(int) $row['id']] ?? [];
-      $row['facultad_ids'] = array_keys($de_curso);
-      if ($de_curso) $row['facultad_nombre'] = implode(', ', $de_curso);
-    }
-    unset($row);
+    $rows = $wpdb->get_results($sql, ARRAY_A);
     return self::ok($rows);
   }
 
@@ -828,8 +814,7 @@ class NC_Rest {
     $u = self::ensure_unique_name($t_cur, 'nombre', $nombre);
     if (is_wp_error($u)) return $u;
 
-    $facultad_ids = self::ids_vinculados_param($p, 'facultad_ids', 'facultad_id', 'conducta_facultades');
-    $facultad_id = $facultad_ids[0] ?? null;
+    $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
     $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
 
     $wpdb->insert($t_cur, [
@@ -840,8 +825,7 @@ class NC_Rest {
     ], ['%s', '%d', '%d', '%d']);
 
     $id = (int)$wpdb->insert_id;
-    if (!$id || !self::guardar_facultades_de_curso($id, $facultad_ids)) return self::db_fail('No se pudo guardar el curso.');
-    return self::ok(['id' => $id, 'nombre' => $nombre, 'facultad_id' => $facultad_id, 'facultad_ids' => $facultad_ids, 'carrera_id' => $carrera_id], 201);
+    return self::ok(['id' => $id, 'nombre' => $nombre, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id], 201);
   }
 
   public static function update_curso(WP_REST_Request $req) {
@@ -857,37 +841,28 @@ class NC_Rest {
     $u = self::ensure_unique_name($t_cur, 'nombre', $nombre, $id);
     if (is_wp_error($u)) return $u;
 
-    // Facultades y carrera cambian solo si vienen en el pedido: activar/desactivar manda solo nombre y activo.
-    $cambia_fac = array_key_exists('facultad_ids', $p) || array_key_exists('facultad_id', $p);
-    $facultad_ids = $cambia_fac ? self::ids_vinculados_param($p, 'facultad_ids', 'facultad_id', 'conducta_facultades') : [];
+    $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
+    $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
     // Aceptar activo explícitamente (0 o 1) para no confundir con "no enviado"
     $activo = array_key_exists('activo', $p) ? (int) $p['activo'] : null;
     if ($activo !== null) {
       $activo = $activo ? 1 : 0;
     }
 
-    $data = ['nombre' => $nombre];
-    $format = ['%s'];
-    if ($cambia_fac) {
-      $data['facultad_id'] = $facultad_ids[0] ?? null;
-      $format[] = '%d';
-    }
-    if (array_key_exists('carrera_id', $p)) {
-      $data['carrera_id'] = self::int_or_null($p['carrera_id']);
-      $format[] = '%d';
-    }
+    $data = [
+      'nombre' => $nombre,
+      'facultad_id' => $facultad_id,
+      'carrera_id' => $carrera_id,
+    ];
+    $format = ['%s', '%d', '%d'];
     if ($activo !== null) {
       $data['activo'] = $activo;
       $format[] = '%d';
     }
     $wpdb->update($t_cur, $data, ['id' => $id], $format, ['%d']);
-    if ($cambia_fac && !self::guardar_facultades_de_curso($id, $facultad_ids)) return self::db_fail('No se pudieron guardar las facultades del curso.');
 
     $row = $wpdb->get_row($wpdb->prepare("SELECT id, nombre, facultad_id, carrera_id, activo FROM $t_cur WHERE id = %d", $id), ARRAY_A);
-    if (!$row) return self::err('Curso no encontrado.', 404);
-    $row['facultad_ids'] = array_map('intval', $wpdb->get_col($wpdb->prepare(
-      "SELECT facultad_id FROM " . NC_DB::table_curso_facultades() . " WHERE curso_id=%d", $id)));
-    return self::ok($row);
+    return self::ok($row ?: ['id' => $id, 'nombre' => $nombre, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'activo' => 1]);
   }
 
   public static function delete_curso(WP_REST_Request $req) {
@@ -903,7 +878,6 @@ class NC_Rest {
     $wpdb->update($t_aul, ['curso_id' => null], ['curso_id' => $id]);
     $wpdb->update($t_eval, ['curso_id' => null], ['curso_id' => $id]);
 
-    $wpdb->delete(NC_DB::table_curso_facultades(), ['curso_id' => $id], ['%d']);
     $ok = $wpdb->delete($t_cur, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
     return self::ok(['ok' => true]);
@@ -911,55 +885,37 @@ class NC_Rest {
 
   // ---------------- Aulas ----------------
 
-  /**
-   * Ids pedidos en $p: la lista $plural (p. ej. carrera_ids) o el único $singular (carrera_id).
-   * Descarta los que no existen en $tabla.
-   */
-  private static function ids_vinculados_param(array $p, string $plural, string $singular, string $tabla): array {
+  /** Carreras pedidas para un grupo: carrera_ids (varias) o carrera_id (una). Descarta las que no existen. */
+  private static function carreras_de_grupo_param(array $p): array {
     global $wpdb;
-    $raw = array_key_exists($plural, $p) ? (array) $p[$plural] : [$p[$singular] ?? 0];
+    $raw = array_key_exists('carrera_ids', $p) ? (array) $p['carrera_ids'] : [$p['carrera_id'] ?? 0];
     $ids = array_values(array_unique(array_filter(array_map('intval', $raw), fn($v) => $v > 0)));
     if (!$ids) return [];
-    $existen = $wpdb->get_col("SELECT id FROM {$wpdb->prefix}$tabla WHERE id IN (" . implode(',', $ids) . ')');
+    $existen = $wpdb->get_col("SELECT id FROM {$wpdb->prefix}conducta_carreras WHERE id IN (" . implode(',', $ids) . ')');
     return array_values(array_intersect($ids, array_map('intval', $existen)));
   }
 
-  private static function carreras_de_grupo_param(array $p): array {
-    return self::ids_vinculados_param($p, 'carrera_ids', 'carrera_id', 'conducta_carreras');
-  }
-
-  /** Reemplaza los vínculos de $id en la tabla $t ($col_id = $id con cada $col de $ids). Devuelve false si falla la base. */
-  private static function guardar_vinculos(string $t, string $col_id, int $id, string $col, array $ids): bool {
+  /** Reemplaza las carreras de un grupo. Devuelve false si falla la base. */
+  private static function guardar_carreras_de_grupo(int $grupo_id, array $carrera_ids): bool {
     global $wpdb;
-    if ($wpdb->delete($t, [$col_id => $id], ['%d']) === false) return false;
-    foreach ($ids as $v) {
-      if ($wpdb->insert($t, [$col_id => $id, $col => $v], ['%d', '%d']) === false) return false;
+    $t_gc = NC_DB::table_grupo_carreras();
+    if ($wpdb->delete($t_gc, ['grupo_id' => $grupo_id], ['%d']) === false) return false;
+    foreach ($carrera_ids as $cid) {
+      if ($wpdb->insert($t_gc, ['grupo_id' => $grupo_id, 'carrera_id' => $cid], ['%d', '%d']) === false) return false;
     }
     return true;
   }
 
-  private static function guardar_carreras_de_grupo(int $grupo_id, array $carrera_ids): bool {
-    return self::guardar_vinculos(NC_DB::table_grupo_carreras(), 'grupo_id', $grupo_id, 'carrera_id', $carrera_ids);
-  }
-
-  private static function guardar_facultades_de_curso(int $curso_id, array $facultad_ids): bool {
-    return self::guardar_vinculos(NC_DB::table_curso_facultades(), 'curso_id', $curso_id, 'facultad_id', $facultad_ids);
-  }
-
-  /**
-   * Al borrar carreras o facultades: las saca de la tabla de vínculos $t; si era la principal ($col en $t_dueno),
-   * pasa a otra de las que le quedan.
-   */
-  private static function quitar_vinculos(string $t, string $col_id, string $col, string $t_dueno, array $ids): void {
-    global $wpdb;
-    $in = implode(',', array_map('intval', $ids));
-    if ($in === '') return;
-    $wpdb->query("DELETE FROM $t WHERE $col IN ($in)");
-    $wpdb->query("UPDATE $t_dueno d SET d.$col=(SELECT MIN(v.$col) FROM $t v WHERE v.$col_id=d.id) WHERE d.$col IN ($in)");
-  }
-
+  /** Al borrar carreras: las saca de los grupos; si era la principal del grupo, pasa a otra de las que le quedan. */
   private static function quitar_carreras_de_grupos(array $carrera_ids): void {
-    self::quitar_vinculos(NC_DB::table_grupo_carreras(), 'grupo_id', 'carrera_id', NC_DB::table_grupos(), $carrera_ids);
+    global $wpdb;
+    $in = implode(',', array_map('intval', $carrera_ids));
+    if ($in === '') return;
+    $t_gc = NC_DB::table_grupo_carreras();
+    $wpdb->query("DELETE FROM $t_gc WHERE carrera_id IN ($in)");
+    $wpdb->query("UPDATE " . NC_DB::table_grupos() . " g
+      SET g.carrera_id=(SELECT MIN(gc.carrera_id) FROM $t_gc gc WHERE gc.grupo_id=g.id)
+      WHERE g.carrera_id IN ($in)");
   }
 
   public static function list_aulas(WP_REST_Request $req) {

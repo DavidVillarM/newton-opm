@@ -70,12 +70,6 @@ class NC_DB {
     return $wpdb->prefix . 'conducta_grupo_carreras';
   }
 
-  /** Tabla que une cada curso con sus facultades. */
-  public static function table_curso_facultades(): string {
-    global $wpdb;
-    return $wpdb->prefix . 'conducta_curso_facultades';
-  }
-
   /**
    * Crea / actualiza el esquema. Es seguro ejecutarlo múltiples veces.
    */
@@ -172,17 +166,6 @@ class NC_DB {
     ) $charset;";
     dbDelta($sql);
     $wpdb->query("INSERT IGNORE INTO $t_gc (grupo_id, carrera_id) SELECT id, carrera_id FROM $t_aul WHERE carrera_id > 0");
-
-    // 4a-bis) Facultades de cada curso (varias). conducta_cursos.facultad_id queda como la primera de ellas.
-    $t_cf = self::table_curso_facultades();
-    $sql = "CREATE TABLE $t_cf (
-      curso_id BIGINT UNSIGNED NOT NULL,
-      facultad_id BIGINT UNSIGNED NOT NULL,
-      PRIMARY KEY  (curso_id,facultad_id),
-      KEY facultad_id (facultad_id)
-    ) $charset;";
-    dbDelta($sql);
-    $wpdb->query("INSERT IGNORE INTO $t_cf (curso_id, facultad_id) SELECT id, facultad_id FROM $t_cur WHERE facultad_id > 0");
 
     // 4b) Configuración de subgrupos por curso o por carrera (para uso dinámico en asistencias)
     $t_sg = $wpdb->prefix . 'conducta_subgrupos_config';
