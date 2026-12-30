@@ -2624,7 +2624,7 @@ class NC_Pdp {
       'cortes' => self::linea_de_cortes($alumno_id, $informes),
       'puntajes' => $academico['puntajes'],
       'preguntas' => self::preguntas_alumno($alumno_id, array_column($academico['puntajes'], 'examen_id')),
-      // Puesto, Top 3 y Corte de cada examen publicado desde nw-sys: solo puntos, sin nombres.
+      // Puesto, Top 3 y Corte de cada examen: solo puntos, sin nombres.
       'resumen_examenes' => (object) self::resumen_examenes($alumno_id, array_column($academico['puntajes'], 'examen_id')),
       // En revisión / Revisado / Revisada, por examen y número de pregunta: lo ven todos los alumnos del examen.
       'revisiones' => class_exists('NC_Revision') ? (object) array_map(function ($x) { return (object) $x; }, NC_Revision::estados_preguntas(array_column($academico['puntajes'], 'examen_id'))) : (object) [],
@@ -2677,29 +2677,54 @@ class NC_Pdp {
   }
 
   /**
-   * Puesto del alumno y puntos de referencia de cada examen publicado desde nw-sys.
+   * Puesto del alumno y puntos de referencia de cada examen.
    * Devuelve [examen_id => [puesto, rindieron, top3 => [totales], corte => [totales de los puestos 40 al 45]]].
-   * puesto es el guardado (el mismo de "Todas las materias" en Resultados); si falta, los empatados comparten puesto.
+   * - Exámenes publicados desde nw-sys: total y puesto guardados (los mismos de "Todas las materias" en Resultados).
+   * - Los demás: el total es la suma de los puntajes cargados y los empatados comparten puesto (1, 2, 2, 4). Si a algún
+   *   alumno le falta el puntaje de una materia o tema, el examen se omite: el puesto saldría mal.
    * top3 y corte van por posición en la lista ordenada: con empates el puntaje se repite.
    */
   private static function resumen_examenes(int $alumno_id, array $examen_ids): array {
     global $wpdb;
     $ids = array_values(array_unique(array_filter(array_map('intval', $examen_ids))));
-    $t_res = $wpdb->prefix . 'conducta_examen_resultados';
+    if (!$ids) return [];
     $t_ex = $wpdb->prefix . 'conducta_examenes';
     $t_al = $wpdb->prefix . 'conducta_alumnos';
-    if (!$ids || !self::columna_existe($t_ex, 'publicado_at')) return [];
-    $rows = $wpdb->get_results(
-      "SELECT r.examen_id, r.alumno_id, r.total, r.puesto
-       FROM $t_res r
-       INNER JOIN $t_ex e ON e.id=r.examen_id AND e.activo=1 AND e.publicado_at IS NOT NULL
-       INNER JOIN $t_al a ON a.id=r.alumno_id
-       WHERE r.examen_id IN (" . implode(',', $ids) . ")
-       ORDER BY r.examen_id, r.total DESC, (r.puesto IS NULL), r.puesto, r.id",
-      ARRAY_A
-    ) ?: [];
+    $t_ep = $wpdb->prefix . 'conducta_examen_puntajes';
     $por_examen = [];
-    foreach ($rows as $r) $por_examen[(int) $r['examen_id']][] = $r;
+    $de_nwsys = '';
+    if (self::columna_existe($t_ex, 'publicado_at')) {
+      $t_res = $wpdb->prefix . 'conducta_examen_resultados';
+      $rows = $wpdb->get_results(
+        "SELECT r.examen_id, r.alumno_id, r.total, r.puesto
+         FROM $t_res r
+         INNER JOIN $t_ex e ON e.id=r.examen_id AND e.activo=1 AND e.publicado_at IS NOT NULL
+         INNER JOIN $t_al a ON a.id=r.alumno_id
+         WHERE r.examen_id IN (" . implode(',', $ids) . ")
+         ORDER BY r.examen_id, r.total DESC, (r.puesto IS NULL), r.puesto, r.id",
+        ARRAY_A
+      ) ?: [];
+      foreach ($rows as $r) $por_examen[(int) $r['examen_id']][] = $r;
+      $de_nwsys = ' AND e.origen IS NULL';
+    }
+    $resto = array_values(array_diff($ids, array_keys($por_examen)));
+    if ($resto) {
+      $rows = $wpdb->get_results(
+        "SELECT p.examen_id, p.alumno_id, SUM(p.puntaje) AS total, NULL AS puesto, COUNT(*) AS lineas
+         FROM $t_ep p
+         INNER JOIN $t_ex e ON e.id=p.examen_id AND e.activo=1$de_nwsys
+         INNER JOIN $t_al a ON a.id=p.alumno_id
+         WHERE p.examen_id IN (" . implode(',', $resto) . ")
+         GROUP BY p.examen_id, p.alumno_id
+         ORDER BY p.examen_id, total DESC, p.alumno_id",
+        ARRAY_A
+      ) ?: [];
+      $calculados = [];
+      foreach ($rows as $r) $calculados[(int) $r['examen_id']][] = $r;
+      foreach ($calculados as $examen_id => $lista) {
+        if (count(array_unique(array_column($lista, 'lineas'))) === 1) $por_examen[$examen_id] = $lista;
+      }
+    }
     $out = [];
     foreach ($por_examen as $examen_id => $lista) {
       $totales = array_map('floatval', array_column($lista, 'total'));
