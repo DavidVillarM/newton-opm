@@ -184,7 +184,7 @@ class NC_Fojas {
     $extra = []; // grupos adicionales de hoy
     foreach ($wpdb->get_results("SELECT alumno_id, aula_id FROM " . self::t('alumno_aulas') . " WHERE activo=1", ARRAY_A) ?: [] as $r) $extra[(int) $r['alumno_id']][] = (int) $r['aula_id'];
 
-    $hoy_es = current_time('Y-m-d');
+    $hoy_es = NC_Calendario::hoy();
     $out = [];
     foreach (array_keys($ids) as $id) {
       $a = $alumnos[$id] ?? ['ci' => '', 'nombres' => '', 'apellidos' => "Alumno eliminado (#$id)", 'activo' => 0];

@@ -57,7 +57,7 @@ class NC_Cierre {
       update_option(self::OPCION, time() + 600, true);
       $fechas = NC_Calendario::todas_las_fechas();
       if (self::actualizar_activos($fechas) && self::cerrar_terminadas($fechas)) {
-        update_option(self::OPCION, (new DateTime('tomorrow', wp_timezone()))->getTimestamp(), true);
+        update_option(self::OPCION, (new DateTime('tomorrow', NC_Calendario::zona()))->getTimestamp(), true);
       }
     } finally {
       $wpdb->query($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
@@ -66,7 +66,7 @@ class NC_Cierre {
 
   private static function actualizar_activos(array $fechas): bool {
     global $wpdb;
-    $hoy = current_time('Y-m-d');
+    $hoy = NC_Calendario::hoy();
     $activo = [];
     foreach ($fechas as $cursos) {
       foreach ($cursos as $id => $f) {
@@ -82,7 +82,7 @@ class NC_Cierre {
   }
 
   private static function cerrar_terminadas(array $fechas): bool {
-    $hoy = current_time('Y-m-d');
+    $hoy = NC_Calendario::hoy();
     $cerradas = self::cerradas();
     $listas = null;
     $ok = true;
@@ -95,7 +95,7 @@ class NC_Cierre {
         $listas = $listas ?? NC_Calendario::listas($fechas);
         $n = self::cerrar($c, $listas);
         if ($n === null) { $ok = false; continue; }
-        $cerradas["$anio-{$c['id']}"] = ['fin' => $c['fin'], 'at' => current_time('mysql'), 'fojas' => $n];
+        $cerradas["$anio-{$c['id']}"] = ['fin' => $c['fin'], 'at' => (new DateTime('now', NC_Calendario::zona()))->format('Y-m-d H:i:s'), 'fojas' => $n];
         update_option(self::CERRADAS, $cerradas, false);
       }
     }
@@ -152,7 +152,7 @@ class NC_Cierre {
     self::crear_tablas();
     $t = self::t('foja_cursos');
     $tg = self::t('foja_curso_grupos');
-    $ahora = current_time('mysql');
+    $ahora = (new DateTime('now', NC_Calendario::zona()))->format('Y-m-d H:i:s');
     if ($wpdb->query('START TRANSACTION') === false) return null;
     $ok = $wpdb->query($wpdb->prepare("DELETE g FROM $tg g INNER JOIN $t f ON f.id=g.foja_curso_id WHERE f.anio=%d AND f.curso_id=%d", $c['anio'], $c['id'])) !== false
       && $wpdb->delete($t, ['anio' => $c['anio'], 'curso_id' => $c['id']]) !== false;

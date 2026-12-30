@@ -286,6 +286,15 @@ class NC_Calendario {
 
   // ---------------- Año de cursada ----------------
 
+  /** Paraguay, sin cambio de hora desde 2024. WordPress puede estar en UTC, y ahí el día cambia a las 21:00 de Paraguay. */
+  public static function zona(): DateTimeZone {
+    return new DateTimeZone('-03:00');
+  }
+
+  public static function hoy(): string {
+    return (new DateTime('now', self::zona()))->format('Y-m-d');
+  }
+
   /** Primer año con cursadas en el sistema. */
   const PRIMERA_CURSADA = 2026;
 
@@ -356,7 +365,7 @@ class NC_Calendario {
     $c = self::tabla_cursadas();
     if (!$c) return self::sin_tabla_cursadas();
     $fechas = self::fechas_cursadas($c);
-    $hoy = current_time('Y-m-d');
+    $hoy = self::hoy();
     $cursos = $wpdb->get_results("SELECT id, nombre, nombre_completo, activo FROM {$wpdb->prefix}conducta_cursos ORDER BY nombre", ARRAY_A) ?: [];
     $cerradas = NC_Cierre::cerradas();
     $anios = [];
@@ -397,7 +406,7 @@ class NC_Calendario {
   public static function cursadas_en_curso(): ?array {
     $fechas = self::todas_las_fechas();
     if (!$fechas) return null;
-    $hoy = current_time('Y-m-d');
+    $hoy = self::hoy();
     $por_estado = [];
     foreach ($fechas as $anio => $cursos) {
       foreach ($cursos as $f) $por_estado[self::estado_cursada($f['inicio'], $f['fin'], $hoy)][] = $anio;
@@ -427,7 +436,7 @@ class NC_Calendario {
 
   private static function cursadas_por_curso(): array {
     if (self::$por_curso !== null) return self::$por_curso;
-    $hoy = current_time('Y-m-d');
+    $hoy = self::hoy();
     $orden = ['vigente' => 0, 'proxima' => 1, 'archivada' => 2];
     $out = [];
     foreach (self::todas_las_fechas() as $anio => $cursos) {
