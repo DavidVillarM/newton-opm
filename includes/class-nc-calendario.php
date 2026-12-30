@@ -433,16 +433,62 @@ class NC_Calendario {
     return $out;
   }
 
-  /** Condición SQL: la lista de asistencia `s` pertenece a la cursada de ese año, según su curso y su fecha. */
-  public static function sql_lista_de_cursada(int $anio, ?array $fechas = null): string {
-    $fechas = $fechas ?? self::todas_las_fechas();
-    $o = [];
-    foreach ($fechas[$anio] ?? [] as $id => $f) {
-      $o[] = sprintf("(s.curso_id=%d AND s.fecha BETWEEN '%s' AND '%s')", $id, esc_sql($f['inicio']), esc_sql($f['fin']));
+  /**
+   * Cada lista de asistencia activa con su curso y el año de su cursada (null si no cae en ninguna), según curso y fecha.
+   * Vale el curso guardado en la lista si tiene cursada en esa fecha (p. ej. clases de CAPS dadas en el grupo Mu). Si no
+   * (curso ya eliminado o equivocado), el del grupo, que es el que muestran Reportes y Mis asistencias.
+   * Listas sin curso (simulacros): curso 0 y año calendario.
+   * @return array<int,array{id:int,fecha:string,grupo_id:int,curso_id:int,curso:string,anio:?int}>
+   */
+  public static function listas(array $fechas): array {
+    $anio_de = function (int $curso, string $fecha) use ($fechas): ?int {
+      foreach ($fechas as $anio => $c) {
+        if (isset($c[$curso]) && $fecha >= $c[$curso]['inicio'] && $fecha <= $c[$curso]['fin']) return $anio;
+      }
+      return null;
+    };
+    $becas = self::cursos_becas();
+    $out = NC_Rest_Asistencia::listas_con_curso();
+    foreach ($out as &$l) {
+      $g = $l['guardado'];
+      unset($l['guardado']);
+      if ($g['curso_id'] && ($anio = $anio_de($g['curso_id'], $l['fecha'])) !== null) {
+        $l = $g + $l + ['anio' => $anio];
+        continue;
+      }
+      if (!$l['curso_id']) {
+        $l['anio'] = (int) substr($l['fecha'], 0, 4);
+        continue;
+      }
+      $l['anio'] = $anio_de($l['curso_id'], $l['fecha']);
+      if ($l['anio'] !== null || !isset($becas[$l['curso_id']])) continue;
+      // BECAS Ext y BECAS Int comparten grupos, que apuntan a uno solo: la fecha dice de cuál es la lista.
+      foreach ($becas as $id => $nombre) {
+        if (($anio = $anio_de($id, $l['fecha'])) !== null) {
+          $l = ['curso_id' => $id, 'curso' => $nombre, 'anio' => $anio] + $l;
+          break;
+        }
+      }
     }
-    // Listas sin curso (simulacros): por año calendario, dentro de la misma cursada.
-    $o[] = "(COALESCE(s.curso_id,0)=0 AND s.fecha BETWEEN '$anio-01-01' AND '$anio-12-31')";
-    return '(' . implode(' OR ', $o) . ')';
+    unset($l);
+    return $out;
+  }
+
+  /** BECAS Ext y BECAS Int: id => nombre. */
+  public static function cursos_becas(): array {
+    global $wpdb;
+    return array_column($wpdb->get_results("SELECT id, nombre FROM {$wpdb->prefix}conducta_cursos WHERE nombre LIKE 'BECAS%' ORDER BY id", ARRAY_A) ?: [], 'nombre', 'id');
+  }
+
+  /** Condición SQL: `s` es una de esas listas de asistencia (ver listas()). */
+  public static function sql_listas(array $listas): string {
+    return $listas ? 's.id IN (' . implode(',', array_map('intval', array_column($listas, 'id'))) . ')' : '1=0';
+  }
+
+  /** Condición SQL: la lista de asistencia `s` pertenece a la cursada de ese año. */
+  public static function sql_lista_de_cursada(int $anio, ?array $listas = null): string {
+    $listas = $listas ?? self::listas(self::todas_las_fechas());
+    return self::sql_listas(array_filter($listas, fn($l) => $l['anio'] === $anio));
   }
 
   /** Al eliminar un curso se van también sus fechas de cursada. */
