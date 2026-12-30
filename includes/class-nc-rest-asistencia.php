@@ -583,6 +583,7 @@ class NC_Rest_Asistencia {
         'args'                => [
           'fecha_desde' => ['type' => 'string', 'required' => false],
           'fecha_hasta' => ['type' => 'string', 'required' => false],
+          'cursada'     => ['type' => 'integer', 'required' => false], // solo las listas de la cursada de ese año
         ],
       ],
     ]);
@@ -2284,6 +2285,51 @@ class NC_Rest_Asistencia {
 
   // ---------------- Lista alumnos (con promedio asistencia) ----------------
 
+  /**
+   * Alumnos anotados en las cursadas en curso: alumno_id => [curso_id => año].
+   * El alumno no guarda el año en que se anotó, así que se deduce:
+   * - curso sin cursada anterior ni asistencias anteriores del alumno: está anotado;
+   * - curso que ya se dictó antes (p. ej. CEA 2026 y 2027): solo si se lo vinculó al curso después de terminar
+   *   la cursada anterior, o si ya tiene asistencias dentro de la nueva.
+   */
+  private static function anotados_en_cursadas(array $cursos): array {
+    if (!$cursos) return [];
+    global $wpdb;
+    $p = $wpdb->prefix . 'conducta_';
+    $ids = implode(',', array_unique(array_map(fn($c) => (int) $c['id'], $cursos)));
+    $vinculos = $wpdb->get_results(
+      "SELECT v.alumno_id, v.curso_id, MAX(v.desde) AS desde FROM (
+         SELECT a.id AS alumno_id, a.curso_id, NULL AS desde FROM {$p}alumnos a WHERE a.activo=1 AND a.curso_id IN ($ids)
+         UNION ALL
+         SELECT ac.alumno_id, ac.curso_id, DATE(ac.created_at) FROM {$p}alumno_cursos ac
+         INNER JOIN {$p}alumnos a2 ON a2.id=ac.alumno_id AND a2.activo=1 WHERE ac.activo=1 AND ac.curso_id IN ($ids)
+       ) v GROUP BY v.alumno_id, v.curso_id", ARRAY_A
+    ) ?: [];
+    $marcas = [];
+    foreach ($wpdb->get_results(
+      "SELECT i.alumno_id, s.curso_id, MIN(s.fecha) AS primera, MAX(s.fecha) AS ultima
+       FROM {$p}asistencia_items i INNER JOIN {$p}asistencias s ON s.id=i.asistencia_id AND s.activo=1
+       WHERE s.curso_id IN ($ids) GROUP BY i.alumno_id, s.curso_id", ARRAY_A
+    ) ?: [] as $m) $marcas[(int) $m['alumno_id']][(int) $m['curso_id']] = [$m['primera'], $m['ultima']];
+    $por_curso = [];
+    foreach ($cursos as $c) $por_curso[(int) $c['id']][] = $c;
+
+    $out = [];
+    foreach ($vinculos as $v) {
+      $aid = (int) $v['alumno_id'];
+      $cid = (int) $v['curso_id'];
+      [$primera, $ultima] = $marcas[$aid][$cid] ?? [null, null];
+      foreach ($por_curso[$cid] as $c) {
+        $dictado_antes = $c['fin_anterior'] !== null || ($primera !== null && $primera < $c['inicio']);
+        $vinculo_nuevo = $c['fin_anterior'] !== null && $v['desde'] !== null && $v['desde'] > $c['fin_anterior'];
+        $asistio = $ultima !== null && $ultima >= $c['inicio'] && $primera <= $c['fin'];
+        if ($dictado_antes && !$vinculo_nuevo && !$asistio) continue;
+        $out[$aid][$cid] = max($out[$aid][$cid] ?? 0, (int) $c['anio']);
+      }
+    }
+    return $out;
+  }
+
   public static function lista_alumnos(WP_REST_Request $req) {
     self::ensure_tables();
     global $wpdb;
@@ -2314,10 +2360,22 @@ class NC_Rest_Asistencia {
     $params = [];
     // Docentes: solo alumnos de sus cursos. Se informan los cursos para mostrarlos en la pantalla.
     $extra = [];
+    $mis_cursos = null;
     if (NC_Roles::user_is_solo_docente()) {
       $mis_cursos = self::cursos_de_docente(get_current_user_id());
       $where .= ' AND ' . self::sql_alumno_en_cursos(array_keys($mis_cursos));
       $extra['mis_cursos'] = array_values($mis_cursos);
+    }
+    // Solo alumnos anotados en la cursada vigente. Sin fechas en Año de cursada, la lista queda sin limitar.
+    $cursada = self::asistencias_has_column('curso_id') ? NC_Calendario::cursadas_en_curso() : null;
+    $anotados = [];
+    if ($cursada) {
+      $anotados = self::anotados_en_cursadas($cursada['cursos']);
+      $visibles = $mis_cursos === null ? $cursada['cursos']
+        : array_values(array_filter($cursada['cursos'], fn($c) => isset($mis_cursos[$c['id']])));
+      $extra['cursada'] = ['anio' => $cursada['anio'], 'cursos' => array_map(
+        fn($c) => array_intersect_key($c, array_flip(['id', 'nombre', 'anio', 'inicio', 'fin'])), $visibles
+      )];
     }
     $has_grupo_col = ((int) $wpdb->get_var($wpdb->prepare(
       "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'grupo_id'",
@@ -2352,7 +2410,7 @@ class NC_Rest_Asistencia {
         $params = array_merge($params, $aula_ids);
       }
     }
-    if (!empty($curso_ids)) {
+    if (!empty($curso_ids) && !$cursada) { // con cursada, el curso se filtra más abajo
       $ph = implode(',', array_fill(0, count($curso_ids), '%d'));
       $where .= " AND a.curso_id IN ($ph)";
       $params = array_merge($params, $curso_ids);
@@ -2418,11 +2476,35 @@ class NC_Rest_Asistencia {
             WHERE $where
             ORDER BY a.apellidos ASC, a.nombres ASC";
     $alumnos = $params ? $wpdb->get_results($wpdb->prepare($sql, $params), ARRAY_A) : $wpdb->get_results($sql, ARRAY_A);
+    if ($cursada) {
+      $nombres = array_column($cursada['cursos'], 'nombre', 'id');
+      $lista = [];
+      foreach ($alumnos ?: [] as $a) {
+        $suyos = $anotados[(int) $a['id']] ?? [];
+        if ($curso_ids) $suyos = array_intersect_key($suyos, array_flip($curso_ids));
+        if (!$suyos) continue;
+        // Un docente ve la cursada de sus propios cursos si el alumno está en más de una.
+        if ($mis_cursos !== null) $suyos = array_intersect_key($suyos, $mis_cursos) ?: $suyos;
+        $a['cursada'] = max($suyos);
+        $a['curso_nombre'] = implode(', ', array_intersect_key($nombres, array_filter($suyos, fn($anio) => $anio === $a['cursada'])));
+        $lista[] = $a;
+      }
+      $alumnos = $lista;
+    }
     if (!$alumnos) return self::ok(['items' => []] + $extra);
 
-    $alumno_ids = array_column($alumnos, 'id');
-    $ph = implode(',', array_map('intval', $alumno_ids));
-    $stats_where = "i.alumno_id IN ($ph)";
+    if ($cursada) {
+      // El promedio cuenta solo las listas de la cursada de cada alumno.
+      $por_anio = [];
+      foreach ($alumnos as $a) $por_anio[$a['cursada']][] = (int) $a['id'];
+      $o = [];
+      foreach ($por_anio as $anio => $ids_anio) {
+        $o[] = '(i.alumno_id IN (' . implode(',', $ids_anio) . ') AND ' . NC_Calendario::sql_lista_de_cursada((int) $anio, $cursada['fechas']) . ')';
+      }
+      $stats_where = '(' . implode(' OR ', $o) . ')';
+    } else {
+      $stats_where = 'i.alumno_id IN (' . implode(',', array_map('intval', array_column($alumnos, 'id'))) . ')';
+    }
     $stats_params = [];
     if ($fecha_desde !== '') { $stats_where .= ' AND s.fecha>=%s'; $stats_params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $stats_where .= ' AND s.fecha<=%s'; $stats_params[] = $fecha_hasta; }
@@ -3755,6 +3837,8 @@ class NC_Rest_Asistencia {
     $fecha_hasta = self::req_query_str($req, 'fecha_hasta');
     if ($fecha_desde !== '' && !self::parse_ymd_date($fecha_desde)) $fecha_desde = '';
     if ($fecha_hasta !== '' && !self::parse_ymd_date($fecha_hasta)) $fecha_hasta = '';
+    $cursada = (int) $req->get_param('cursada');
+    $y_cursada = $cursada > 0 ? ' AND ' . NC_Calendario::sql_lista_de_cursada($cursada) : '';
 
     $t_items = $wpdb->prefix . 'conducta_asistencia_items';
     $t_mod  = $wpdb->prefix . 'conducta_asistencia_modificaciones';
@@ -3762,7 +3846,7 @@ class NC_Rest_Asistencia {
     $t_mat = $wpdb->prefix . 'conducta_materias';
     $users = $wpdb->prefix . 'users';
 
-    $where = "i.alumno_id=%d AND s.activo=1";
+    $where = "i.alumno_id=%d AND s.activo=1$y_cursada";
     $params = [$alumno_id];
     if ($fecha_desde !== '') { $where .= ' AND s.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND s.fecha<=%s'; $params[] = $fecha_hasta; }
@@ -3790,7 +3874,7 @@ class NC_Rest_Asistencia {
     }
     unset($row);
 
-    $where_resumen = "i.alumno_id=%d";
+    $where_resumen = "i.alumno_id=%d$y_cursada";
     $params_resumen = [$alumno_id];
     if ($fecha_desde !== '') { $where_resumen .= ' AND s.fecha>=%s'; $params_resumen[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where_resumen .= ' AND s.fecha<=%s'; $params_resumen[] = $fecha_hasta; }
@@ -3818,7 +3902,7 @@ class NC_Rest_Asistencia {
   }
 
   /** Datos de historial de asistencia de un alumno (misma lógica que historial_alumno) para exportación */
-  private static function get_historial_rows_for_export($alumno_id, $fecha_desde, $fecha_hasta) {
+  private static function get_historial_rows_for_export($alumno_id, $fecha_desde, $fecha_hasta, string $sql_cursada = '') {
     global $wpdb;
     $t_items = $wpdb->prefix . 'conducta_asistencia_items';
     $t_mod  = $wpdb->prefix . 'conducta_asistencia_modificaciones';
@@ -3826,6 +3910,7 @@ class NC_Rest_Asistencia {
     $t_mat = $wpdb->prefix . 'conducta_materias';
     $users = $wpdb->prefix . 'users';
     $where = "i.alumno_id=%d AND s.activo=1";
+    if ($sql_cursada !== '') $where .= " AND $sql_cursada";
     $params = [$alumno_id];
     if ($fecha_desde !== '') { $where .= ' AND s.fecha>=%s'; $params[] = $fecha_desde; }
     if ($fecha_hasta !== '') { $where .= ' AND s.fecha<=%s'; $params[] = $fecha_hasta; }
@@ -3905,13 +3990,16 @@ class NC_Rest_Asistencia {
 
     $by_key = [];
     $rows_by_alumno = [];
+    $sql_cursada = []; // año => condición: se exportan las mismas listas que cuenta el promedio
 
     foreach ($alumnos as $al) {
       $aid = (int) ($al['id'] ?? 0);
       if ($aid <= 0) {
         continue;
       }
-      $hist = self::get_historial_rows_for_export($aid, $fecha_desde, $fecha_hasta);
+      $anio = (int) ($al['cursada'] ?? 0);
+      if ($anio && !isset($sql_cursada[$anio])) $sql_cursada[$anio] = NC_Calendario::sql_lista_de_cursada($anio);
+      $hist = self::get_historial_rows_for_export($aid, $fecha_desde, $fecha_hasta, $sql_cursada[$anio] ?? '');
       $rows_by_alumno[$aid] = [];
       foreach ($hist as $it) {
         if ($filt_materia_set && !isset($filt_materia_set[(int) ($it['materia_id'] ?? 0)])) {

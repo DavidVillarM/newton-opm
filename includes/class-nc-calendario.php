@@ -368,11 +368,63 @@ class NC_Calendario {
       }
       $anios[] = ['anio' => $anio, 'cursos' => $lista];
     }
-    // Principal: el último año con cursos vigentes; si no hay, el próximo en empezar; si no, el último con fechas.
-    $principal = !empty($por_estado['vigente']) ? max($por_estado['vigente'])
+    return new WP_REST_Response(['hoy' => $hoy, 'principal' => self::anio_principal($por_estado), 'anios' => $anios], 200);
+  }
+
+  /** El último año con cursos vigentes; si no hay, el próximo en empezar; si no, el último con fechas. */
+  private static function anio_principal(array $por_estado): int {
+    return !empty($por_estado['vigente']) ? max($por_estado['vigente'])
       : (!empty($por_estado['proxima']) ? min($por_estado['proxima'])
       : (!empty($por_estado['archivada']) ? max($por_estado['archivada']) : self::ANIO));
-    return new WP_REST_Response(['hoy' => $hoy, 'principal' => $principal, 'anios' => $anios], 200);
+  }
+
+  /**
+   * Cursadas que muestran las pantallas del día a día: todos los cursos de la cursada principal (hayan empezado
+   * o no) y los de años anteriores que siguen vigentes por fecha (p. ej. CAPS 2026 hasta febrero de 2027).
+   * Decide por las fechas, no por el interruptor Activo del curso.
+   * @return array{anio:int,cursos:array<int,array{id:int,nombre:string,anio:int,inicio:string,fin:string,fin_anterior:?string}>,fechas:array}|null
+   *         null si no hay fechas cargadas
+   */
+  public static function cursadas_en_curso(): ?array {
+    global $wpdb;
+    $c = self::tabla_cursadas();
+    $fechas = $c ? self::fechas_cursadas($c) : [];
+    if (!$fechas) return null;
+    $hoy = current_time('Y-m-d');
+    $por_estado = [];
+    foreach ($fechas as $anio => $cursos) {
+      foreach ($cursos as $f) $por_estado[self::estado_cursada($f['inicio'], $f['fin'], $hoy)][] = $anio;
+    }
+    $principal = self::anio_principal($por_estado);
+    $nombres = [];
+    foreach ($wpdb->get_results("SELECT id, nombre FROM {$wpdb->prefix}conducta_cursos", ARRAY_A) ?: [] as $cu) $nombres[(int) $cu['id']] = (string) $cu['nombre'];
+    $out = [];
+    foreach ($fechas as $anio => $cursos) {
+      if ($anio > $principal) continue;
+      foreach ($cursos as $id => $f) {
+        if ($anio < $principal && self::estado_cursada($f['inicio'], $f['fin'], $hoy) !== 'vigente') continue;
+        $antes = [];
+        foreach ($fechas as $otro => $de_ese) if ($otro < $anio && isset($de_ese[$id])) $antes[] = $de_ese[$id]['fin'];
+        $out[] = ['id' => $id, 'nombre' => $nombres[$id], 'anio' => $anio] + $f + ['fin_anterior' => $antes ? max($antes) : null];
+      }
+    }
+    usort($out, fn($a, $b) => [$b['anio'], $a['nombre']] <=> [$a['anio'], $b['nombre']]);
+    return ['anio' => $principal, 'cursos' => $out, 'fechas' => $fechas];
+  }
+
+  /** Condición SQL: la lista de asistencia `s` pertenece a la cursada de ese año, según su curso y su fecha. */
+  public static function sql_lista_de_cursada(int $anio, ?array $fechas = null): string {
+    if ($fechas === null) {
+      $c = self::tabla_cursadas();
+      $fechas = $c ? self::fechas_cursadas($c) : [];
+    }
+    $o = [];
+    foreach ($fechas[$anio] ?? [] as $id => $f) {
+      $o[] = sprintf("(s.curso_id=%d AND s.fecha BETWEEN '%s' AND '%s')", $id, esc_sql($f['inicio']), esc_sql($f['fin']));
+    }
+    // Listas sin curso (simulacros): por año calendario, dentro de la misma cursada.
+    $o[] = "(COALESCE(s.curso_id,0)=0 AND s.fecha BETWEEN '$anio-01-01' AND '$anio-12-31')";
+    return '(' . implode(' OR ', $o) . ')';
   }
 
   /** Al eliminar un curso se van también sus fechas de cursada. */
