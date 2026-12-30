@@ -794,12 +794,14 @@ class NC_Rest {
             FROM $t_cur c
             LEFT JOIN $t_fac f ON f.id=c.facultad_id
             LEFT JOIN $t_car r ON r.id=c.carrera_id";
-    $where = $show_all ? '1=1' : 'c.activo=1';
+    $where = $show_all ? '1=1' : NC_Calendario::sql_curso_disponible('c');
     $mis_cursos = NC_Rest_Asistencia::cursos_para_limitar($req);
     if ($mis_cursos !== null) $where .= $mis_cursos ? ' AND c.id IN (' . implode(',', $mis_cursos) . ')' : ' AND 1=0';
     $sql .= " WHERE $where ORDER BY c.nombre ASC";
 
-    $rows = $wpdb->get_results($sql, ARRAY_A);
+    $rows = $wpdb->get_results($sql, ARRAY_A) ?: [];
+    foreach ($rows as &$r) $r['cursada'] = NC_Calendario::cursada_de_curso((int) $r['id']);
+    unset($r);
     return self::ok($rows);
   }
 
@@ -873,7 +875,8 @@ class NC_Rest {
       $data['nombre_completo'] = $nombre_completo;
       $format[] = '%s';
     }
-    if ($activo !== null) {
+    // Con fechas en Año de cursada, Activo sale de las fechas (ver NC_Cierre).
+    if ($activo !== null && !NC_Calendario::cursada_de_curso($id)) {
       $data['activo'] = $activo;
       $format[] = '%d';
     }
@@ -1309,7 +1312,7 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
       $sel_curso_col = "(SELECT ac2.curso_id
                          FROM $t_al_c ac2
                          INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                         WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1
+                         WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . "
                          ORDER BY c2.nombre ASC
                          LIMIT 1)";
       $rel_aula_pick = "(SELECT ag2.aula_id
@@ -1324,7 +1327,7 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
       $sel_curso_nombre = "(SELECT GROUP_CONCAT(DISTINCT c2.nombre ORDER BY c2.nombre SEPARATOR ', ')
                            FROM $t_al_c ac2
                            INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                           WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1)";
+                           WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . ")";
       $sel_aula_nombre = "(SELECT GROUP_CONCAT(DISTINCT au2.nombre ORDER BY au2.nombre SEPARATOR ', ')
                           FROM $t_al_a ag2
                           INNER JOIN $t_aul au2 ON au2.id=ag2.aula_id
@@ -1515,7 +1518,7 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
       $sel_curso_col = "(SELECT ac2.curso_id
                          FROM $t_al_c ac2
                          INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                         WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1
+                         WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . "
                          ORDER BY c2.nombre ASC
                          LIMIT 1)";
     }
@@ -1615,7 +1618,7 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
       $sel_curso_nombre = "(SELECT GROUP_CONCAT(DISTINCT c2.nombre ORDER BY c2.nombre SEPARATOR ', ')
                            FROM $t_al_c ac2
                            INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                           WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1)";
+                           WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . ")";
       $rel_aula_names = "(SELECT GROUP_CONCAT(DISTINCT au2.nombre ORDER BY au2.nombre SEPARATOR ', ')
                           FROM $t_al_a ag2
                           INNER JOIN $t_aul au2 ON au2.id=ag2.aula_id
@@ -3103,7 +3106,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
       $sel_curso_nombre = "(SELECT GROUP_CONCAT(DISTINCT c2.nombre ORDER BY c2.nombre SEPARATOR ', ')
                              FROM $t_al_c ac2
                              INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                             WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1)";
+                             WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . ")";
       $sel_aula_nombre = "(SELECT GROUP_CONCAT(DISTINCT au2.nombre ORDER BY au2.nombre SEPARATOR ', ')
                             FROM $t_al_a ag2
                             INNER JOIN $t_aul au2 ON au2.id=ag2.aula_id
@@ -3114,14 +3117,14 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
       // - Si no filtró, devolvemos el primer curso/grupo activo desde la relación.
       if ($curso_id) {
         $join_course = "INNER JOIN $t_al_c ac ON ac.alumno_id=a.id AND ac.curso_id=%d AND ac.activo=1
-                         INNER JOIN $t_cur c_f ON c_f.id=ac.curso_id AND c_f.activo=1";
+                         INNER JOIN $t_cur c_f ON c_f.id=ac.curso_id AND " . NC_Calendario::sql_curso_disponible('c_f') . "";
         $params[] = $curso_id;
         $sel_curso_id = "ac.curso_id AS curso_id";
       } else {
         $sel_curso_id = "(SELECT ac2.curso_id
                           FROM $t_al_c ac2
                           INNER JOIN $t_cur c2 ON c2.id=ac2.curso_id
-                          WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND c2.activo=1
+                          WHERE ac2.alumno_id=a.id AND ac2.activo=1 AND " . NC_Calendario::sql_curso_disponible('c2') . "
                           ORDER BY c2.nombre ASC
                           LIMIT 1) AS curso_id";
       }
@@ -4005,7 +4008,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
               $curso_id = $curso_cache[$curso_nombre];
             } else {
               $cur = $wpdb->get_row($wpdb->prepare(
-                "SELECT id FROM $t_cur WHERE nombre = %s AND activo = 1",
+                "SELECT id FROM $t_cur WHERE nombre = %s ORDER BY activo DESC LIMIT 1",
                 $curso_nombre
               ));
               
@@ -4357,7 +4360,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
 
       $curso_join = $inactivos
         ? "LEFT JOIN $t_cur c ON c.id = a.curso_id"
-        : "LEFT JOIN $t_cur c ON c.id = a.curso_id AND c.activo = 1";
+        : "LEFT JOIN $t_cur c ON c.id = a.curso_id AND " . NC_Calendario::sql_curso_disponible('c');
       $aula = $wpdb->get_row($wpdb->prepare(
         "SELECT a.id, a.curso_id, a.nombre AS aula_nombre, c.nombre AS curso_grupo
          FROM $t_aul a
@@ -4402,7 +4405,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
       if ($use_rel_c) {
         $curso_where = $inactivos
           ? 'ac2.alumno_id = a.id'
-          : 'ac2.alumno_id = a.id AND ac2.activo = 1 AND c2.activo = 1';
+          : 'ac2.alumno_id = a.id AND ac2.activo = 1 AND ' . NC_Calendario::sql_curso_disponible('c2');
         $curso_sql = "(SELECT GROUP_CONCAT(DISTINCT c2.nombre ORDER BY c2.nombre SEPARATOR ', ')
             FROM $t_al_c ac2
             INNER JOIN $t_cur c2 ON c2.id = ac2.curso_id
@@ -4419,7 +4422,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
           $curso_sql = "COALESCE({$curso_sql}, {$curso_previo}, {$cursos_baja})";
         }
       } else {
-        $curso_activo = $inactivos ? '' : ' AND c2.activo = 1';
+        $curso_activo = $inactivos ? '' : ' AND ' . NC_Calendario::sql_curso_disponible('c2');
         $curso_sql = "(SELECT c2.nombre FROM $t_cur c2 WHERE c2.id = a.curso_id{$curso_activo} LIMIT 1)";
       }
 
@@ -4537,7 +4540,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         $sin_curso = "NOT EXISTS (
           SELECT 1 FROM $t_al_c ac
           INNER JOIN $t_cur cu ON cu.id = ac.curso_id
-          WHERE ac.alumno_id = a.id AND ac.activo = 1 AND cu.activo = 1
+          WHERE ac.alumno_id = a.id AND ac.activo = 1 AND " . NC_Calendario::sql_curso_disponible('cu') . "
         )";
       } else {
         $sin_curso = '(a.curso_id IS NULL OR a.curso_id = 0)';
@@ -5747,7 +5750,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         return self::err('Debe indicar al menos un alumno.', 400);
       }
 
-      $curso = $wpdb->get_row($wpdb->prepare("SELECT id FROM $t_cur WHERE id=%d AND activo=1", $curso_id), ARRAY_A);
+      $curso = $wpdb->get_row($wpdb->prepare("SELECT c.id FROM $t_cur c WHERE c.id=%d AND " . NC_Calendario::sql_curso_disponible('c'), $curso_id), ARRAY_A);
       if (!$curso) {
         return self::err('Curso no encontrado o inactivo.', 404);
       }
@@ -5822,7 +5825,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
         return self::err('Debe indicar al menos un alumno.', 400);
       }
 
-      $exists = $wpdb->get_var($wpdb->prepare("SELECT id FROM $t_cur WHERE id=%d AND activo=1 LIMIT 1", $curso_id));
+      $exists = $wpdb->get_var($wpdb->prepare("SELECT id FROM $t_cur WHERE id=%d LIMIT 1", $curso_id));
       if (!$exists) {
         return self::err('Curso no encontrado o inactivo.', 404);
       }
@@ -5845,7 +5848,7 @@ public static function create_alumno_conducta(WP_REST_Request $req) {
               "SELECT ac.curso_id
                FROM $t_al_c ac
                INNER JOIN $t_cur c ON c.id=ac.curso_id
-               WHERE ac.alumno_id=%d AND ac.activo=1 AND c.activo=1
+               WHERE ac.alumno_id=%d AND ac.activo=1 AND " . NC_Calendario::sql_curso_disponible('c') . "
                ORDER BY c.nombre ASC
                LIMIT 1",
               $aid

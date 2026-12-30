@@ -6434,6 +6434,10 @@
 
       tbody.innerHTML = cursosCrudList.map(c => {
         const activo = Number(c.activo) !== 0;
+        // Con fechas en Año de cursada, Activo cambia solo: el interruptor muestra el estado pero no se toca.
+        const cu = c.cursada;
+        const dia = ymd => String(ymd).split('-').reverse().join('/');
+        const porFecha = cu ? { vigente: `Hasta el ${dia(cu.fin)}`, proxima: `Empieza el ${dia(cu.inicio)}`, archivada: `Terminó el ${dia(cu.fin)}` }[cu.estado] : '';
         return `
         <tr data-id="${c.id}" data-activo="${activo ? '1' : '0'}">
           <td>${c.id}</td>
@@ -6444,11 +6448,12 @@
             <input class="nc-input-sm" value="${escapeAttr(c.nombre_completo || '')}" data-k="nombre_completo" maxlength="255" aria-label="Nombre completo" style="width:100%;min-width:260px" />
           </td>
           <td>
-            <label class="nc-toggle-switch" title="${activo ? 'Desactivar curso' : 'Activar curso'}" style="position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;vertical-align:middle">
-              <input type="checkbox" role="switch" data-act="toggle" ${activo ? 'checked' : ''} style="opacity:0;width:0;height:0;position:absolute;margin:0" />
+            <label class="nc-toggle-switch" title="${cu ? 'Automático, según Año de cursada' : (activo ? 'Desactivar curso' : 'Activar curso')}" style="position:relative;display:inline-block;width:44px;height:24px;cursor:${cu ? 'default' : 'pointer'};vertical-align:middle">
+              <input type="checkbox" role="switch" data-act="toggle" ${activo ? 'checked' : ''} ${cu ? 'disabled' : ''} aria-label="Activo" style="opacity:0;width:0;height:0;position:absolute;margin:0" />
               <span class="nc-toggle-track" style="position:absolute;inset:0;background-color:${activo ? '#2e7d32' : '#ccc'};border-radius:24px;transition:background-color .2s"></span>
               <span class="nc-toggle-thumb" style="position:absolute;height:18px;width:18px;left:3px;top:3px;background:#fff;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s;transform:translateX(${activo ? '20px' : '0'})"></span>
             </label>
+            ${porFecha ? `<div class="nc-mini">${porFecha}</div>` : ''}
           </td>
           <td class="nc-actions">
             <button class="nc-btn secondary" data-act="save">Guardar</button>
@@ -6584,7 +6589,7 @@
     view.innerHTML = '';
     const card = el('div', { class: 'nc-card' }, `
       <h3 style="margin:0 0 6px">Año de cursada</h3>
-      <p class="nc-mini" style="margin:0 0 12px">Fecha de inicio y de fin de cada curso en cada año. Desde el día siguiente a su fin, la cursada queda archivada.</p>
+      <p class="nc-mini" style="margin:0 0 12px">Fecha de inicio y de fin de cada curso en cada año. Un curso está activo entre esas dos fechas. Al día siguiente de su fin se desactiva y, desde la cursada 2027, se generan solas las fojas de sus alumnos.</p>
       <div id="cursada_anios" class="nc-row" style="gap:8px;margin-bottom:12px"></div>
       <div id="cursada_cuerpo"><p style="color:#666">Cargando…</p></div>
     `);
@@ -6651,7 +6656,8 @@
         + (archivadas.length ? `<h4 style="margin:18px 0 8px">Archivadas</h4>${tabla(archivadas)}` : '')
         + `<div style="margin-top:14px"><button class="nc-btn" type="button" id="cursada_guardar">Guardar fechas</button></div>`
         + '<div id="cursada_fojas" style="margin-top:22px"></div>';
-      if (window.NC_Fojas && cursosAnio.some(c => c.inicio)) window.NC_Fojas.montar(cuerpo.querySelector('#cursada_fojas'), anio);
+      // El botón de crear fojas es solo para 2026.
+      if (window.NC_Fojas && anio < 2027 && cursosAnio.some(c => c.inicio)) window.NC_Fojas.montar(cuerpo.querySelector('#cursada_fojas'), anio);
 
       cuerpo.querySelectorAll('input[data-f]').forEach(inp => {
         inp.oninput = () => {
@@ -6674,6 +6680,7 @@
       const v = b || { inicio: c.inicio || '', fin: c.fin || '' };
       const editable = c.estado !== 'archivada' || b || abiertas.has(`${anio}-${c.curso_id}`);
       const [txt, color] = ESTADOS[c.estado];
+      const fojas = c.cierre ? `${c.cierre.fojas} ${c.cierre.fojas === 1 ? 'foja generada' : 'fojas generadas'} el ${c.cierre.at.slice(0, 10).split('-').reverse().join('/')}` : '';
       const celda = (k, nombre) => editable
         ? `<input type="date" data-f="${k}" value="${escapeAttr(v[k])}" aria-label="${nombre} de ${escapeAttr(c.nombre)}" />`
         : escapeHtml(v[k].split('-').reverse().join('/'));
@@ -6681,7 +6688,7 @@
         <td title="${escapeAttr(c.nombre_completo || '')}">${escapeHtml(c.nombre)}</td>
         <td>${celda('inicio', 'Inicio')}</td>
         <td>${celda('fin', 'Fin')}</td>
-        <td><span style="color:${color};font-weight:600">${txt}</span>${editable ? '' : ` <button class="nc-btn secondary small" type="button" data-abrir="${c.curso_id}">Cambiar fechas</button>`}</td>
+        <td><span style="color:${color};font-weight:600">${txt}</span>${editable ? '' : ` <button class="nc-btn secondary small" type="button" data-abrir="${c.curso_id}">Cambiar fechas</button>`}${fojas ? `<div class="nc-mini">${fojas}</div>` : ''}</td>
       </tr>`;
     }
 

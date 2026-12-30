@@ -56,7 +56,7 @@ class NC_Rest_Asistencia {
        FROM {$p}materia_docentes md
        INNER JOIN {$p}materias m ON m.id = md.materia_id AND m.activo = 1
        INNER JOIN {$p}curso_materias cm ON cm.materia_id = m.id
-       INNER JOIN {$p}cursos c ON c.id = cm.curso_id AND c.activo = 1
+       INNER JOIN {$p}cursos c ON c.id = cm.curso_id AND " . NC_Calendario::sql_curso_disponible('c') . "
        WHERE md.user_id = %d AND md.activo = 1
        ORDER BY c.nombre",
       $user_id
@@ -3537,7 +3537,7 @@ class NC_Rest_Asistencia {
         "SELECT ac.curso_id
          FROM $t_al_c ac
          INNER JOIN $t_cur c ON c.id=ac.curso_id
-         WHERE ac.alumno_id=%d AND ac.activo=1 AND c.activo=1",
+         WHERE ac.alumno_id=%d AND ac.activo=1 AND " . NC_Calendario::sql_curso_disponible('c') . "",
         $alumno_id
       ));
     }
@@ -4643,7 +4643,7 @@ class NC_Rest_Asistencia {
             FROM $t_cur c
             INNER JOIN $t_cm cm ON cm.curso_id = c.id
             INNER JOIN $t_md md ON md.materia_id = cm.materia_id AND md.user_id = %d AND md.activo = 1
-            WHERE c.activo = 1
+            WHERE " . NC_Calendario::sql_curso_disponible('c') . "
             ORDER BY c.nombre ASC";
     $params = [$docente_id];
     if ($materia_id) {
@@ -4651,7 +4651,7 @@ class NC_Rest_Asistencia {
               FROM $t_cur c
               INNER JOIN $t_cm cm ON cm.curso_id = c.id
               INNER JOIN $t_md md ON md.materia_id = cm.materia_id AND md.user_id = %d AND md.activo = 1
-              WHERE c.activo = 1 AND cm.materia_id = %d
+              WHERE " . NC_Calendario::sql_curso_disponible('c') . " AND cm.materia_id = %d
               ORDER BY c.nombre ASC";
       $params[] = $materia_id;
     }
@@ -4682,7 +4682,7 @@ class NC_Rest_Asistencia {
        FROM {$p}materia_docentes md
        INNER JOIN {$p}materias m ON m.id = md.materia_id AND m.activo = 1
        LEFT JOIN {$p}curso_materias cm ON cm.materia_id = m.id
-       LEFT JOIN {$p}cursos c ON c.id = cm.curso_id AND c.activo = 1
+       LEFT JOIN {$p}cursos c ON c.id = cm.curso_id AND " . NC_Calendario::sql_curso_disponible('c') . "
        WHERE md.user_id = %d AND md.activo = 1
        ORDER BY m.nombre, m.id, c.nombre",
       $id

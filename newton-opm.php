@@ -30,6 +30,7 @@ require_once NC_PATH . 'includes/class-nc-pdp.php';
 require_once NC_PATH . 'includes/class-nc-rest-pdp.php';
 require_once NC_PATH . 'includes/class-nc-calendario.php';
 require_once NC_PATH . 'includes/class-nc-fojas.php';
+require_once NC_PATH . 'includes/class-nc-cierre.php';
 require_once NC_PATH . 'includes/class-nc-notificaciones.php';
 require_once NC_PATH . 'includes/class-nc-ficha.php';
 require_once NC_PATH . 'includes/class-nc-shortcode.php';
@@ -78,6 +79,7 @@ add_action('init', function () {
   NC_Shortcode::init();
   NC_Ficha::init();
   NC_Notificaciones::init();
+  NC_Cierre::init();
 });
 
 add_action('rest_api_init', function () {

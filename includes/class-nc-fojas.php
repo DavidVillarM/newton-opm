@@ -7,6 +7,7 @@ if (!defined('ABSPATH')) exit;
  *
  * Por ahora solo hay fojas en borrador: se crean con el botón de Administrador > Año de cursada, se pueden volver a
  * calcular y no modifican alumnos, cursos, grupos ni asistencias. El cierre de la cursada se agrega después.
+ * Solo para 2026: desde 2027 las fojas se generan solas al terminar cada curso (ver NC_Cierre).
  *
  * Tablas propias, que se crean la primera vez que se usa el botón: conducta_fojas y conducta_foja_grupos.
  */
@@ -261,6 +262,7 @@ class NC_Fojas {
     $anio = (int) $req['anio'];
     $fechas = NC_Calendario::todas_las_fechas();
     if (empty($fechas[$anio])) return self::err("La cursada $anio no tiene fechas cargadas.");
+    if ($anio >= NC_Cierre::ANIO) return self::err("Las fojas $anio se generan solas, curso por curso, al día siguiente de su fin.");
     self::crear_tablas();
     if (!self::hay_tablas()) return self::err('No se pudieron crear las tablas de fojas.', 500);
     $t = self::t('fojas');

@@ -51,10 +51,10 @@ class NC_Rest_Examenes {
     return $uno ? [$uno] : [];
   }
 
-  /** Condición SQL: el examen `e` tiene un curso activo propio. */
+  /** Condición SQL: el examen `e` tiene un curso propio, activo o manejado por fechas (aunque ya haya terminado). */
   private static function sql_examen_con_curso(): string {
     global $wpdb;
-    return "EXISTS (SELECT 1 FROM {$wpdb->prefix}conducta_cursos ca WHERE ca.id=e.curso_id AND ca.activo=1)";
+    return "EXISTS (SELECT 1 FROM {$wpdb->prefix}conducta_cursos ca WHERE ca.id=e.curso_id AND (ca.activo=1" . NC_Calendario::sql_o_con_fechas('ca') . '))';
   }
 
   /** Condición SQL: el examen `e` es de alguno de esos cursos (enteros), por su curso o por su clasificación. */
