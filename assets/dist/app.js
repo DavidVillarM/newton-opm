@@ -42,8 +42,31 @@
       const msg = (data && data.message) ? data.message : (typeof data === 'string' ? data : res.statusText);
       throw new Error(msg);
     }
+    if (method === 'GET' && /^\/cursos(\?|$)/.test(path) && Array.isArray(data)) {
+      data.forEach(c => nombresCurso.set(String(c.id), { sigla: String(c.nombre || '').trim(), completo: c.nombre_completo || '' }));
+    }
     return data;
   }
+
+  // Nombre completo al pasar el mouse por un curso, en cualquier desplegable (lista común o con casillas).
+  // Reconoce el curso por id y sigla juntos, así no toca desplegables de otras cosas.
+  const nombresCurso = new Map();
+  function ponerNombreCurso(elem, id, texto) {
+    const c = nombresCurso.get(String(id));
+    if (c && c.sigla && texto.trim().replace(/ \(inactivo\)$/, '') === c.sigla) elem.title = c.completo;
+  }
+  document.addEventListener('mouseover', (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const sel = t.closest('select');
+    if (sel) {
+      for (const o of sel.options) ponerNombreCurso(o, o.value, o.textContent);
+      return;
+    }
+    const fila = t.closest('.nc-multi-check-panel label');
+    const casilla = fila && fila.querySelector('.nc-multi-check-item');
+    if (casilla) ponerNombreCurso(fila, casilla.value, fila.textContent);
+  });
 
   /**
    * Evita doble envío: deshabilita el botón mientras se ejecuta la acción asíncrona.
@@ -603,7 +626,7 @@
   // Escape values intended for HTML attributes (src/href/value).
   // A previous build referenced `escapeAttr` but it was missing, causing runtime errors.
   function escapeAttr(s) {
-    return escapeHtml(s).replaceAll('`', '&#096;');
+    return escapeHtml(s).replaceAll('"', '&quot;').replaceAll('`', '&#096;');
   }
 
   // Normaliza URLs de imagen (acepta absoluta, //, o relativa /...)
@@ -1595,6 +1618,7 @@
         { label: 'Asignación masiva', screen: 'asignacion-masiva', perm: 'students' },
         { label: 'Nuevo alumno', screen: 'nuevo', perm: 'students' },
         { label: 'Importar alumnos', screen: 'importar', perm: 'students' },
+        { label: 'Año de cursada', screen: 'cursadas', perm: 'admin' },
         { label: 'Cursos', screen: 'cursos', perm: 'courses' },
         { label: 'Grupos', screen: 'aulas', perm: 'aulas' },
         { label: 'Facultades / Carreras', screen: 'facultades', perm: 'facultades' },
@@ -1899,11 +1923,11 @@
     return carrerasByFac[fid];
   }
 
-  function cursosOptions(includeAll = false, selected = '') {
+  function cursosOptions(includeAll = false, selected = '', lista = cursos) {
     const opts = [];
     if (includeAll) opts.push(`<option value="">Todos</option>`);
     if (!includeAll) opts.push(`<option value="">(Sin curso)</option>`);
-    for (const c of cursos) {
+    for (const c of lista) {
       const sel = String(c.id) === String(selected) ? 'selected' : '';
       opts.push(`<option value="${c.id}" ${sel}>${escapeHtml(c.nombre)}</option>`);
     }
@@ -1942,6 +1966,7 @@
     'asignacion-masiva': 'admin-main',
     nuevo: 'admin-main',
     importar: 'admin-main',
+    cursadas: 'admin-main',
     cursos: 'admin-main',
     aulas: 'admin-main',
     facultades: 'admin-main',
@@ -1965,6 +1990,7 @@
       nuevo: renderNuevoAlumno,
       importar: renderImportarAlumnos,
       cursos: renderCursosCrud,
+      cursadas: renderCursadas,
       aulas: renderAulasCrud,
       facultades: renderFacultadesCarrerasCrud,
       materias: renderMateriasAdmin,
@@ -2125,7 +2151,7 @@
     }
 
     if (id === 'admin-main' || route.mainTab === 'admin-main') {
-      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursos', 'aulas', 'facultades', 'materias', 'docentes'];
+      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursadas', 'cursos', 'aulas', 'facultades', 'materias', 'docentes'];
       let screen = (route.screen && adminScreens.includes(route.screen)) ? route.screen : null;
       if (!screen) {
         const group = document.querySelector('.opm-nav-group[data-tab="admin-main"]');
@@ -6333,8 +6359,12 @@
       <h3 style="margin:0 0 10px">Cursos (crear / editar / eliminar)</h3>
       <div class="nc-row">
         <div class="nc-field">
-          <label>Nuevo curso</label>
-          <input id="curso_new" placeholder="Ej: Curso de Medicina" />
+          <label>Sigla del nuevo curso</label>
+          <input id="curso_new" placeholder="Ej: CAPS" />
+        </div>
+        <div class="nc-field">
+          <label>Nombre completo (opcional)</label>
+          <input id="curso_new_completo" maxlength="255" />
         </div>
         <button class="nc-btn" id="curso_add">Agregar</button>
         <button class="nc-btn secondary" id="curso_reload">Recargar</button>
@@ -6348,7 +6378,7 @@
       </div>
       <div style="overflow:auto;margin-top:10px">
         <table>
-          <thead><tr><th>ID</th><th>Nombre</th><th>Activo</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>ID</th><th>Sigla</th><th>Nombre completo</th><th>Activo</th><th>Acciones</th></tr></thead>
           <tbody id="curso_tbody"></tbody>
         </table>
       </div>
@@ -6358,14 +6388,24 @@
     view.appendChild(list);
 
     let cursosCrudList = [];
-    async function loadCursosCrud() {
+    // guardadoId: fila recién guardada; en las demás se conserva lo escrito sin guardar.
+    async function loadCursosCrud(guardadoId = null) {
       try {
         const res = await api('/cursos?activo=all');
         cursosCrudList = Array.isArray(res) ? res : (res && res.items ? res.items : []);
       } catch (_) {
         cursosCrudList = [];
       }
+      const pendientes = [];
+      document.querySelectorAll('#curso_tbody input[data-k]').forEach(inp => {
+        const id = inp.closest('tr').dataset.id;
+        if (id !== String(guardadoId) && inp.value !== inp.defaultValue) pendientes.push([id, inp.dataset.k, inp.value]);
+      });
       paint();
+      pendientes.forEach(([id, k, valor]) => {
+        const inp = document.querySelector(`#curso_tbody tr[data-id="${id}"] input[data-k="${k}"]`);
+        if (inp) inp.value = valor;
+      });
     }
 
     (function () {
@@ -6388,7 +6428,7 @@
       document.getElementById('curso_count').textContent = String(cursosCrudList.length);
 
       if (!cursosCrudList.length) {
-        tbody.innerHTML = `<tr><td colspan="4" style="color:#666">No hay cursos.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="color:#666">No hay cursos.</td></tr>`;
         return;
       }
 
@@ -6398,7 +6438,10 @@
         <tr data-id="${c.id}" data-activo="${activo ? '1' : '0'}">
           <td>${c.id}</td>
           <td>
-            <input class="nc-input-sm" value="${escapeHtml(c.nombre)}" data-k="nombre" />
+            <input class="nc-input-sm" value="${escapeAttr(c.nombre)}" data-k="nombre" aria-label="Sigla" />
+          </td>
+          <td>
+            <input class="nc-input-sm" value="${escapeAttr(c.nombre_completo || '')}" data-k="nombre_completo" maxlength="255" aria-label="Nombre completo" style="width:100%;min-width:260px" />
           </td>
           <td>
             <label class="nc-toggle-switch" title="${activo ? 'Desactivar curso' : 'Activar curso'}" style="position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;vertical-align:middle">
@@ -6471,12 +6514,14 @@
 
     async function addCurso() {
       const nombre = document.getElementById('curso_new').value.trim();
-      if (!nombre) return toast('Escribí un nombre de curso.', 'err');
+      const nombre_completo = document.getElementById('curso_new_completo').value.trim();
+      if (!nombre) return toast('Escribí la sigla del curso.', 'err');
 
       setLoading(true);
       try {
-        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre }) });
+        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre, nombre_completo }) });
         document.getElementById('curso_new').value = '';
+        document.getElementById('curso_new_completo').value = '';
         baseLoaded = false;
         await loadBase(true);
         await loadCursosCrud();
@@ -6492,15 +6537,16 @@
       const tr = e.target.closest('tr');
       const id = tr.dataset.id;
       const nombre = tr.querySelector('input[data-k="nombre"]').value.trim();
-      if (!nombre) return toast('Nombre inválido.', 'err');
+      const nombre_completo = tr.querySelector('input[data-k="nombre_completo"]').value.trim();
+      if (!nombre) return toast('La sigla no puede quedar vacía.', 'err');
       const activo = tr.dataset.activo === '1' ? 1 : 0;
 
       setLoading(true);
       try {
-        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, activo }) });
+        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, nombre_completo, activo }) });
         baseLoaded = false;
         await loadBase(true);
-        await loadCursosCrud();
+        await loadCursosCrud(id);
         toast('Curso actualizado.');
       } catch (err) {
         toast('ERROR: ' + err.message, 'err');
@@ -6529,6 +6575,138 @@
     }
   }
 
+  // ===================== AÑO DE CURSADA =====================
+  function renderCursadas() {
+    const ESTADOS = {
+      sin_fechas: ['Sin fechas', '#6b7280'], proxima: ['Próxima', '#b45309'],
+      vigente: ['Vigente', '#15803d'], archivada: ['Archivada', '#6b7280'],
+    };
+    view.innerHTML = '';
+    const card = el('div', { class: 'nc-card' }, `
+      <h3 style="margin:0 0 6px">Año de cursada</h3>
+      <p class="nc-mini" style="margin:0 0 12px">Fecha de inicio y de fin de cada curso en cada año. Desde el día siguiente a su fin, la cursada queda archivada.</p>
+      <div id="cursada_anios" class="nc-row" style="gap:8px;margin-bottom:12px"></div>
+      <div id="cursada_cuerpo"><p style="color:#666">Cargando…</p></div>
+    `);
+    view.appendChild(card);
+    const aniosEl = card.querySelector('#cursada_anios');
+    const cuerpo = card.querySelector('#cursada_cuerpo');
+    let datos = null;
+    let anio = null;
+    let borrador = {}; // año -> curso_id -> {inicio, fin}: lo escrito y todavía no guardado
+    const abiertas = new Set(); // archivadas con las fechas abiertas para corregir ("año-curso")
+
+    /** Estado de todo un año según sus cursos. */
+    function estadoAnio(a) {
+      return ['vigente', 'proxima', 'archivada'].find(e => a.cursos.some(c => c.estado === e)) || 'sin_fechas';
+    }
+
+    function usar(res) {
+      datos = res;
+      if (!datos.anios.some(a => a.anio === anio)) anio = datos.principal;
+    }
+
+    async function cargar() {
+      try {
+        usar(await api('/cursadas'));
+        pintar();
+      } catch (e) {
+        cuerpo.innerHTML = `<p style="color:#b00020">No se pudieron cargar las cursadas: ${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    function agregarAnio(n) {
+      const base = datos.anios[datos.anios.length - 1];
+      datos.anios.push({ anio: n, cursos: base.cursos.map(c => ({ ...c, inicio: null, fin: null, estado: 'sin_fechas' })) });
+      anio = n;
+      pintar();
+      toast(`${n} queda guardado cuando cargues su primera fecha.`);
+    }
+
+    function pintar() {
+      aniosEl.innerHTML = '';
+      datos.anios.forEach(a => {
+        const b = el('button', { class: 'nc-tab', type: 'button', 'data-active': a.anio === anio ? '1' : '0' });
+        b.textContent = `${a.anio} · ${ESTADOS[estadoAnio(a)][0]}`;
+        b.onclick = () => { anio = a.anio; pintar(); };
+        aniosEl.appendChild(b);
+      });
+      const siguiente = datos.anios[datos.anios.length - 1].anio + 1;
+      const mas = el('button', { class: 'nc-btn secondary', type: 'button', id: 'cursada_agregar' });
+      mas.textContent = `+ ${siguiente}`;
+      mas.onclick = () => agregarAnio(siguiente);
+      aniosEl.appendChild(mas);
+
+      const cursosAnio = datos.anios.find(a => a.anio === anio).cursos;
+      const archivadas = cursosAnio.filter(c => c.estado === 'archivada');
+      const resto = cursosAnio.filter(c => c.estado !== 'archivada');
+      const tabla = (lista) => `
+        <div style="overflow:auto">
+          <table>
+            <thead><tr><th>Curso</th><th>Inicio</th><th>Fin</th><th>Estado</th></tr></thead>
+            <tbody>${lista.map(filaCursada).join('')}</tbody>
+          </table>
+        </div>`;
+      cuerpo.innerHTML = (resto.length ? tabla(resto) : '')
+        + (archivadas.length ? `<h4 style="margin:18px 0 8px">Archivadas</h4>${tabla(archivadas)}` : '')
+        + `<div style="margin-top:14px"><button class="nc-btn" type="button" id="cursada_guardar">Guardar fechas</button></div>`;
+
+      cuerpo.querySelectorAll('input[data-f]').forEach(inp => {
+        inp.oninput = () => {
+          const id = inp.closest('tr').dataset.id;
+          const c = cursosAnio.find(x => String(x.curso_id) === id);
+          const b = (borrador[anio] = borrador[anio] || {});
+          b[id] = b[id] || { inicio: c.inicio || '', fin: c.fin || '' };
+          b[id][inp.dataset.f] = inp.value;
+        };
+      });
+      cuerpo.querySelectorAll('[data-abrir]').forEach(btn => {
+        btn.onclick = () => { abiertas.add(`${anio}-${btn.dataset.abrir}`); pintar(); };
+      });
+      const guardarBtn = cuerpo.querySelector('#cursada_guardar');
+      guardarBtn.onclick = withButtonLock(guardarBtn, guardar, { loadingText: 'Guardando...' });
+    }
+
+    function filaCursada(c) {
+      const b = (borrador[anio] || {})[c.curso_id];
+      const v = b || { inicio: c.inicio || '', fin: c.fin || '' };
+      const editable = c.estado !== 'archivada' || b || abiertas.has(`${anio}-${c.curso_id}`);
+      const [txt, color] = ESTADOS[c.estado];
+      const celda = (k, nombre) => editable
+        ? `<input type="date" data-f="${k}" value="${escapeAttr(v[k])}" aria-label="${nombre} de ${escapeAttr(c.nombre)}" />`
+        : escapeHtml(v[k].split('-').reverse().join('/'));
+      return `<tr data-id="${c.curso_id}">
+        <td title="${escapeAttr(c.nombre_completo || '')}">${escapeHtml(c.nombre)}</td>
+        <td>${celda('inicio', 'Inicio')}</td>
+        <td>${celda('fin', 'Fin')}</td>
+        <td><span style="color:${color};font-weight:600">${txt}</span>${editable ? '' : ` <button class="nc-btn secondary small" type="button" data-abrir="${c.curso_id}">Cambiar fechas</button>`}</td>
+      </tr>`;
+    }
+
+    async function guardar() {
+      // Un campo de fecha a medio escribir llega vacío: se avisa para no borrar la fecha guardada.
+      const malo = [...cuerpo.querySelectorAll('input[data-f]')].find(i => i.validity && i.validity.badInput);
+      if (malo) { malo.focus(); return toast('Hay una fecha incompleta.', 'err'); }
+      const cambios = Object.entries(borrador[anio] || {}).map(([id, f]) => ({ curso_id: Number(id), inicio: f.inicio, fin: f.fin }));
+      if (!cambios.length) return toast('No hay cambios para guardar.');
+      setLoading(true);
+      try {
+        const res = await api(`/cursadas/${anio}`, { method: 'PUT', body: JSON.stringify({ cursos: cambios }) });
+        delete borrador[anio];
+        [...abiertas].forEach(k => { if (k.startsWith(`${anio}-`)) abiertas.delete(k); });
+        usar(res);
+        pintar();
+        toast('Fechas guardadas.');
+      } catch (e) {
+        toast('ERROR: ' + e.message, 'err');
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    cargar();
+  }
+
   // ===================== CRUD: AULAS =====================
   function renderAulasCrud() {
     view.innerHTML = '';
@@ -6543,7 +6721,7 @@
         </div>
         <div class="nc-field">
           <label>Curso</label>
-          <select id="aula_new_curso">${cursosOptions(false)}</select>
+          <select id="aula_new_curso"></select>
         </div>
         <div class="nc-field">
           <label>Facultad</label>
@@ -6584,6 +6762,22 @@
 
     const carrerasNuevo = montarCarreras(document.getElementById('aula_new_car'), document.getElementById('aula_new_fac'), 'Carrera');
     let carrerasFila = {}; // id de grupo -> lista de carreras de su fila
+    let cursosTodos = null; // activos e inactivos: un grupo se puede vincular a cualquiera
+
+    /** Carga todos los cursos. Si falla devuelve false y no se muestran filas, para no guardar un grupo sin su curso. */
+    async function cargarCursosTodos() {
+      if (cursosTodos) return true;
+      try {
+        const rows = await api('/cursos?activo=all');
+        if (!Array.isArray(rows)) throw new Error('respuesta inválida');
+        cursosTodos = rows;
+      } catch (e) {
+        return false;
+      }
+      const sel = document.getElementById('aula_new_curso');
+      if (sel) sel.innerHTML = cursosOptions(false, sel.value, cursosTodos);
+      return true;
+    }
 
     /** Lista de carreras con varias opciones; muestra solo las de la facultad elegida en facSel. */
     function montarCarreras(hueco, facSel, label) {
@@ -6633,19 +6827,27 @@
       if (addBtn) addBtn.onclick = withButtonLock(addBtn, addAula, { loadingText: 'Creando...' });
       if (reloadBtn) reloadBtn.onclick = withButtonLock(reloadBtn, async () => {
         baseLoaded = false;
+        cursosTodos = null;
         await loadBase(true);
-        paint();
-        toast('Aulas recargadas.');
+        await paint();
+        if (cursosTodos) toast('Aulas recargadas.');
       }, { loadingText: 'Recargando...' });
     })();
 
     paint();
 
     async function paint() {
+      const cursosOk = await cargarCursosTodos();
       const tbody = document.getElementById('aula_tbody');
+      if (!tbody) return;
       Object.values(carrerasFila).forEach(c => c.destruir());
       carrerasFila = {};
       document.getElementById('aula_count').textContent = String(aulas.length);
+
+      if (!cursosOk) {
+        tbody.innerHTML = `<tr><td colspan="7" style="color:#b00020">No se pudieron cargar los cursos. Presioná Recargar para ver los grupos.</td></tr>`;
+        return;
+      }
 
       if (!aulas.length) {
         tbody.innerHTML = `<tr><td colspan="7" style="color:#666">No hay aulas.</td></tr>`;
@@ -6661,7 +6863,7 @@
           <td>${a.id}</td>
           <td><input class="nc-input-sm" value="${escapeHtml(a.nombre)}" data-k="nombre" /></td>
           <td>
-            <select data-k="curso_id">${cursosOptions(false, a.curso_id || '')}</select>
+            <select data-k="curso_id">${cursosOptions(false, a.curso_id || '', cursosTodos)}</select>
           </td>
           <td>
             <select data-k="facultad_id">${facultadesOptions(false, a.facultad_id || '')}</select>
@@ -6697,6 +6899,7 @@
     async function addAula() {
       const nombre = document.getElementById('aula_new_nombre').value.trim();
       if (!nombre) return toast('Escribí un nombre de aula.', 'err');
+      if (!cursosTodos) return toast('No se pudieron cargar los cursos. Presioná Recargar.', 'err');
 
       const payload = {
         nombre,

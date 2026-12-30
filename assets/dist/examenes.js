@@ -916,11 +916,14 @@
       }).join(' ');
 
       const foto = (alumno && alumno.foto_url) ? '<img src="' + escapeHtml(alumno.foto_url) + '" alt="" style="width:92px;height:92px;border-radius:10px;object-fit:cover;border:1px solid #ddd" />' : '<div style="width:92px;height:92px;border-radius:10px;border:1px solid #ddd;background:#f2f2f2;display:flex;align-items:center;justify-content:center;color:#888;font-size:11px">SIN FOTO</div>';
+      const nombre = escapeHtml(((alumno && alumno.apellidos) || '') + ', ' + ((alumno && alumno.nombres) || ''));
+      // La ficha completa es solo para administradores (igual que en Becas PDP); los demás ven el nombre sin enlace.
+      const verFicha = !!(window.NC_APP && window.NC_APP.isAdmin && window.NC_Pdp && window.NC_Pdp.abrirFicha);
       bodyEl.innerHTML = `
         <div style="display:flex;gap:14px;align-items:flex-start;margin-bottom:12px">
           <div>${foto}</div>
           <div>
-            <h4 style="margin:0 0 6px">${escapeHtml(((alumno && alumno.apellidos) || '') + ', ' + ((alumno && alumno.nombres) || ''))}</h4>
+            <h4 style="margin:0 0 6px">${verFicha ? '<button type="button" id="nc-st-ficha" title="Ver ficha del estudiante" style="border:none;background:transparent;padding:0;font:inherit;color:#2c7be5;text-decoration:underline;cursor:pointer;text-align:left">' + nombre + '</button>' : nombre}</h4>
             <div style="font-size:13px;color:#555;line-height:1.6">
               <div><b>CI:</b> ${escapeHtml((alumno && alumno.ci) || '-')}</div>
               <div><b>Curso:</b> ${escapeHtml((alumno && alumno.curso_nombre) || '-')}</div>
@@ -952,6 +955,8 @@
         <h5 style="margin:12px 0 6px">Progreso (%)</h5>
         <svg width="${graphW}" height="${graphH}" style="border:1px solid #eee;background:#fff;max-width:100%"><line x1="${pad}" y1="${graphH - pad}" x2="${graphW - pad}" y2="${graphH - pad}" stroke="#ccc"/><line x1="${pad}" y1="${pad}" x2="${pad}" y2="${graphH - pad}" stroke="#ccc"/><polyline fill="none" stroke="#2c7be5" stroke-width="2" points="${line}"/></svg>
       `;
+      const fichaBtn = bodyEl.querySelector('#nc-st-ficha');
+      if (fichaBtn) fichaBtn.onclick = () => window.NC_Pdp.abrirFicha(Number(alumnoId));
       const detWrap = bodyEl.querySelector('#nc-st-ex-det');
       bodyEl.querySelectorAll('.nc-st-ex').forEach(tr => {
         tr.onclick = () => {

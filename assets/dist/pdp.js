@@ -287,6 +287,14 @@
     }
   }
 
+  /** Abre la ficha desde otra pantalla, por encima de la ventana que ya esté abierta. */
+  function abrirFicha(id) {
+    const abierta = abrirFichaSeguimiento(null, id);
+    state.segAlumno = 0; // que Seguimiento no la vuelva a abrir después
+    document.getElementById('np-ficha-modal').style.zIndex = '100000';
+    return abierta;
+  }
+
   async function renderAlertas(host) {
     const alertas = await api('/pdp/alertas');
     host.innerHTML = card(
@@ -877,6 +885,6 @@
     } catch (e) { /* un docente no administra becas */ }
   }
 
-  window.NC_Pdp = { render: render, switchSub: switchSub, bootNotifications: bootNotifications };
+  window.NC_Pdp = { render: render, abrirFicha: abrirFicha, switchSub: switchSub, bootNotifications: bootNotifications };
   if (document.getElementById('opm-notif-btn')) bootNotifications();
 })();

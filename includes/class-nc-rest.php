@@ -788,7 +788,7 @@ class NC_Rest {
     $activo_param = $req->get_param('activo');
     $show_all = (is_string($activo_param) && strtolower($activo_param) === 'all');
 
-    $sql = "SELECT c.id, c.nombre, c.facultad_id, c.carrera_id, c.activo,
+    $sql = "SELECT c.id, c.nombre, c.nombre_completo, c.facultad_id, c.carrera_id, c.activo,
                    f.nombre AS facultad_nombre,
                    r.nombre AS carrera_nombre
             FROM $t_cur c
@@ -801,6 +801,13 @@ class NC_Rest {
 
     $rows = $wpdb->get_results($sql, ARRAY_A);
     return self::ok($rows);
+  }
+
+  /** Nombre completo del curso (opcional; `nombre` es la sigla). Vacío = null. */
+  private static function nombre_completo_param(array $p) {
+    $v = self::norm_str($p['nombre_completo'] ?? '');
+    if (mb_strlen($v) > 255) return self::err('El nombre completo admite hasta 255 caracteres.');
+    return $v === '' ? null : $v;
   }
 
   public static function create_curso(WP_REST_Request $req) {
@@ -817,15 +824,20 @@ class NC_Rest {
     $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
     $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
 
-    $wpdb->insert($t_cur, [
+    $nombre_completo = self::nombre_completo_param($p);
+    if (is_wp_error($nombre_completo)) return $nombre_completo;
+
+    $ok = $wpdb->insert($t_cur, [
       'nombre' => $nombre,
+      'nombre_completo' => $nombre_completo,
       'facultad_id' => $facultad_id,
       'carrera_id' => $carrera_id,
       'activo' => 1,
-    ], ['%s', '%d', '%d', '%d']);
+    ], ['%s', '%s', '%d', '%d', '%d']);
+    if ($ok === false) return self::db_fail('No se pudo crear el curso.');
 
     $id = (int)$wpdb->insert_id;
-    return self::ok(['id' => $id, 'nombre' => $nombre, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id], 201);
+    return self::ok(['id' => $id, 'nombre' => $nombre, 'nombre_completo' => $nombre_completo, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id], 201);
   }
 
   public static function update_curso(WP_REST_Request $req) {
@@ -841,28 +853,36 @@ class NC_Rest {
     $u = self::ensure_unique_name($t_cur, 'nombre', $nombre, $id);
     if (is_wp_error($u)) return $u;
 
-    $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
-    $carrera_id  = self::int_or_null($p['carrera_id'] ?? null);
     // Aceptar activo explícitamente (0 o 1) para no confundir con "no enviado"
     $activo = array_key_exists('activo', $p) ? (int) $p['activo'] : null;
     if ($activo !== null) {
       $activo = $activo ? 1 : 0;
     }
 
-    $data = [
-      'nombre' => $nombre,
-      'facultad_id' => $facultad_id,
-      'carrera_id' => $carrera_id,
-    ];
-    $format = ['%s', '%d', '%d'];
+    $data = ['nombre' => $nombre];
+    $format = ['%s'];
+    // Lo que no viene en el pedido se conserva como está.
+    foreach (['facultad_id', 'carrera_id'] as $k) {
+      if (!array_key_exists($k, $p)) continue;
+      $data[$k] = self::int_or_null($p[$k]);
+      $format[] = '%d';
+    }
+    if (array_key_exists('nombre_completo', $p)) {
+      $nombre_completo = self::nombre_completo_param($p);
+      if (is_wp_error($nombre_completo)) return $nombre_completo;
+      $data['nombre_completo'] = $nombre_completo;
+      $format[] = '%s';
+    }
     if ($activo !== null) {
       $data['activo'] = $activo;
       $format[] = '%d';
     }
-    $wpdb->update($t_cur, $data, ['id' => $id], $format, ['%d']);
+    if ($wpdb->update($t_cur, $data, ['id' => $id], $format, ['%d']) === false) {
+      return self::db_fail('No se pudo guardar el curso.');
+    }
 
-    $row = $wpdb->get_row($wpdb->prepare("SELECT id, nombre, facultad_id, carrera_id, activo FROM $t_cur WHERE id = %d", $id), ARRAY_A);
-    return self::ok($row ?: ['id' => $id, 'nombre' => $nombre, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'activo' => 1]);
+    $row = $wpdb->get_row($wpdb->prepare("SELECT id, nombre, nombre_completo, facultad_id, carrera_id, activo FROM $t_cur WHERE id = %d", $id), ARRAY_A);
+    return self::ok($row ?: array_merge(['id' => $id, 'activo' => 1], $data));
   }
 
   public static function delete_curso(WP_REST_Request $req) {
@@ -880,6 +900,7 @@ class NC_Rest {
 
     $ok = $wpdb->delete($t_cur, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
+    NC_Calendario::borrar_curso($id);
     return self::ok(['ok' => true]);
   }
 
@@ -1087,22 +1108,27 @@ if ($nombre === '') return self::err('El nombre del aula es obligatorio.');
     $facultad_id = self::int_or_null($p['facultad_id'] ?? null);
     $carrera_ids = self::carreras_de_grupo_param($p);
     $carrera_id  = $carrera_ids[0] ?? null;
-    $turno       = self::norm_str($p['turno'] ?? '');
-    $subgrupos   = array_key_exists('subgrupos', $p) ? trim(sanitize_text_field((string) ($p['subgrupos'] ?? ''))) : null;
-    if ($subgrupos !== null && $subgrupos === '') $subgrupos = null;
 
-    $update_data = ['nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'turno' => $turno];
-    $update_fmt = ['%s', '%d', '%d', '%d', '%s'];
-    if (self::table_has_column($t_aul, 'subgrupos')) {
-      $update_data['subgrupos'] = $subgrupos;
+    $update_data = ['nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id];
+    $update_fmt = ['%s', '%d', '%d', '%d'];
+    // turno y subgrupos se conservan si no vienen en el pedido (la pantalla Grupos no los envía).
+    if (array_key_exists('turno', $p)) {
+      $update_data['turno'] = self::norm_str($p['turno']);
       $update_fmt[] = '%s';
     }
-    $wpdb->update($t_aul, $update_data, ['id' => $id], $update_fmt, ['%d']);
+    $con_subgrupos = self::table_has_column($t_aul, 'subgrupos');
+    if ($con_subgrupos && array_key_exists('subgrupos', $p)) {
+      $subgrupos = self::norm_str($p['subgrupos']);
+      $update_data['subgrupos'] = $subgrupos === '' ? null : $subgrupos;
+      $update_fmt[] = '%s';
+    }
+    if ($wpdb->update($t_aul, $update_data, ['id' => $id], $update_fmt, ['%d']) === false) {
+      return self::db_fail('No se pudo guardar el grupo.');
+    }
     if (!self::guardar_carreras_de_grupo($id, $carrera_ids)) return self::db_fail('No se pudieron guardar las carreras del grupo.');
 
-    $out = ['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'carrera_ids' => $carrera_ids, 'turno' => $turno];
-    if (self::table_has_column($t_aul, 'subgrupos')) $out['subgrupos'] = $subgrupos;
-    return self::ok($out);
+    $guardado = $wpdb->get_row($wpdb->prepare('SELECT turno' . ($con_subgrupos ? ', subgrupos' : '') . " FROM $t_aul WHERE id=%d", $id), ARRAY_A);
+    return self::ok(['id' => $id, 'nombre' => $nombre, 'curso_id' => $curso_id, 'facultad_id' => $facultad_id, 'carrera_id' => $carrera_id, 'carrera_ids' => $carrera_ids] + ($guardado ?: []));
   }
 
   public static function delete_aula(WP_REST_Request $req) {
