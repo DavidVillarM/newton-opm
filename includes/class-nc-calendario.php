@@ -435,7 +435,8 @@ class NC_Calendario {
 
   /**
    * Cada lista de asistencia activa con su curso y el año de su cursada (null si no cae en ninguna), según curso y fecha.
-   * El curso es el que muestran Reportes y Mis asistencias, que sigue al grupo: el guardado puede ser de un curso ya eliminado.
+   * Vale el curso guardado en la lista si tiene cursada en esa fecha (p. ej. clases de CAPS dadas en el grupo Mu). Si no
+   * (curso ya eliminado o equivocado), el del grupo, que es el que muestran Reportes y Mis asistencias.
    * Listas sin curso (simulacros): curso 0 y año calendario.
    * @return array<int,array{id:int,fecha:string,grupo_id:int,curso_id:int,curso:string,anio:?int}>
    */
@@ -449,6 +450,12 @@ class NC_Calendario {
     $becas = self::cursos_becas();
     $out = NC_Rest_Asistencia::listas_con_curso();
     foreach ($out as &$l) {
+      $g = $l['guardado'];
+      unset($l['guardado']);
+      if ($g['curso_id'] && ($anio = $anio_de($g['curso_id'], $l['fecha'])) !== null) {
+        $l = $g + $l + ['anio' => $anio];
+        continue;
+      }
       if (!$l['curso_id']) {
         $l['anio'] = (int) substr($l['fecha'], 0, 4);
         continue;

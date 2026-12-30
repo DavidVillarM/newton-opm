@@ -219,7 +219,8 @@ class NC_Rest_Asistencia {
 
   /**
    * Listas de asistencia activas con el curso que muestra apply_curso_from_grupo_display (0 si no tienen, p. ej. simulacros).
-   * @return array<int,array{id:int,fecha:string,grupo_id:int,curso_id:int,curso:string}>
+   * guardado: el curso escrito en la lista, que puede ser otro o ya no existir.
+   * @return array<int,array{id:int,fecha:string,grupo_id:int,curso_id:int,curso:string,guardado:array{curso_id:int,curso:string}}>
    */
   public static function listas_con_curso(): array {
     global $wpdb;
@@ -233,10 +234,12 @@ class NC_Rest_Asistencia {
     ) ?: [];
     $out = [];
     foreach ($rows as $r) {
+      $guardado = (int) $r['curso_id'];
       self::apply_curso_from_grupo_display($r);
       $curso = (int) $r['curso_id'];
       $out[] = ['id' => (int) $r['id'], 'fecha' => (string) $r['fecha'], 'grupo_id' => (int) $r['grupo'], 'curso_id' => $curso,
-        'curso' => $curso ? (self::curso_nombre_by_id($curso) ?: 'Curso eliminado') : ''];
+        'curso' => $curso ? (self::curso_nombre_by_id($curso) ?: 'Curso eliminado') : '',
+        'guardado' => ['curso_id' => $guardado, 'curso' => self::curso_nombre_by_id($guardado)]];
     }
     return $out;
   }
