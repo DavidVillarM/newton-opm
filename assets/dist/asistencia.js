@@ -1041,16 +1041,24 @@
     installMarcarLeaveWarning();
     let materias = [], aulas = [], cursos = [], facultades = [], carreras = [];
     try {
-      const [aulasRes, facRes, docRes, carRes] = await Promise.all([
+      const yo = getNcUserId();
+      const [aulasRes, facRes, docRes, carRes, perfil] = await Promise.all([
         api('/aulas'),
         api('/facultades'),
         api('/docentes'),
         api('/carreras'),
+        yo ? api('/docentes/' + yo + '/perfil').catch(() => null) : null,
       ]);
       aulas = Array.isArray(aulasRes) ? aulasRes : (aulasRes && aulasRes.items ? aulasRes.items : []);
       facultades = Array.isArray(facRes) ? facRes : (facRes && facRes.items ? facRes.items : []);
       carreras = Array.isArray(carRes) ? carRes : (carRes && Array.isArray(carRes.items) ? carRes.items : []);
       const docItems = (docRes && docRes.items) ? docRes.items : [];
+      // /docentes trae solo el rol Docente. Un administrador o funcionario con alguna materia asignada también
+      // puede ser el titular: se agrega a la lista y más abajo queda elegido, igual que un docente.
+      if (perfil && perfil.docente && (perfil.materias || []).length && !docItems.some(d => Number(d.id) === yo)) {
+        docItems.push({ id: yo, display_name: perfil.docente.nombre });
+        docItems.sort((a, b) => String(a.display_name || '').localeCompare(String(b.display_name || '')));
+      }
       window.ncAsisDocentesCache = docItems;
     } catch (_) {}
     if (!isActiveSub('marcar')) return;
