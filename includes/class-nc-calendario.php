@@ -286,6 +286,15 @@ class NC_Calendario {
 
   // ---------------- Año de cursada ----------------
 
+  /** Paraguay, sin cambio de hora desde 2024. WordPress puede estar en UTC, y ahí el día cambia a las 21:00 de Paraguay. */
+  public static function zona(): DateTimeZone {
+    return new DateTimeZone('-03:00');
+  }
+
+  public static function hoy(): string {
+    return (new DateTime('now', self::zona()))->format('Y-m-d');
+  }
+
   /** Primer año con cursadas en el sistema. */
   const PRIMERA_CURSADA = 2026;
 
@@ -295,6 +304,11 @@ class NC_Calendario {
    * usa sus columnas con el nombre que tengan. Devuelve null si no las reconoce.
    */
   private static function tabla_cursadas(): ?array {
+    static $listo = null; // se consulta muchas veces por pedido
+    return $listo ?? ($listo = self::buscar_tabla_cursadas());
+  }
+
+  private static function buscar_tabla_cursadas(): ?array {
     global $wpdb;
     $t = $wpdb->prefix . 'conducta_cursadas';
     if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($t))) !== $t) {
@@ -351,8 +365,9 @@ class NC_Calendario {
     $c = self::tabla_cursadas();
     if (!$c) return self::sin_tabla_cursadas();
     $fechas = self::fechas_cursadas($c);
-    $hoy = current_time('Y-m-d');
+    $hoy = self::hoy();
     $cursos = $wpdb->get_results("SELECT id, nombre, nombre_completo, activo FROM {$wpdb->prefix}conducta_cursos ORDER BY nombre", ARRAY_A) ?: [];
+    $cerradas = NC_Cierre::cerradas();
     $anios = [];
     $por_estado = [];
     foreach (range(self::PRIMERA_CURSADA, max(array_merge([self::ANIO], array_keys($fechas)))) as $anio) {
@@ -364,6 +379,8 @@ class NC_Calendario {
         $lista[] = [
           'curso_id' => (int) $cu['id'], 'nombre' => $cu['nombre'], 'nombre_completo' => $cu['nombre_completo'],
           'activo' => (int) $cu['activo'], 'inicio' => $f['inicio'], 'fin' => $f['fin'], 'estado' => $estado,
+          'automatica' => $f['fin'] && NC_Cierre::es_automatica($anio, $f['fin']),
+          'cierre' => $cerradas["$anio-{$cu['id']}"] ?? null,
         ];
       }
       $anios[] = ['anio' => $anio, 'cursos' => $lista];
@@ -379,8 +396,9 @@ class NC_Calendario {
   }
 
   /**
-   * Cursadas que muestran las pantallas del día a día: todos los cursos de la cursada principal (hayan empezado
-   * o no) y los de años anteriores que siguen vigentes por fecha (p. ej. CAPS 2026 hasta febrero de 2027).
+   * Cursadas que muestran las pantallas del día a día: los cursos de la cursada principal vigentes o por empezar, y los
+   * de años anteriores que siguen vigentes por fecha (p. ej. CAPS 2026 hasta febrero de 2027). Un curso que terminó sale:
+   * sus alumnos siguen en la lista mientras estén en algún otro.
    * Decide por las fechas, no por el interruptor Activo del curso.
    * @return array{anio:int,cursos:array,fechas:array}|null cursos: ver cursos_de_cursada().
    *         null si no hay fechas cargadas
@@ -388,7 +406,7 @@ class NC_Calendario {
   public static function cursadas_en_curso(): ?array {
     $fechas = self::todas_las_fechas();
     if (!$fechas) return null;
-    $hoy = current_time('Y-m-d');
+    $hoy = self::hoy();
     $por_estado = [];
     foreach ($fechas as $anio => $cursos) {
       foreach ($cursos as $f) $por_estado[self::estado_cursada($f['inicio'], $f['fin'], $hoy)][] = $anio;
@@ -398,11 +416,53 @@ class NC_Calendario {
     foreach (array_keys($fechas) as $anio) {
       if ($anio > $principal) continue;
       foreach (self::cursos_de_cursada($anio, $fechas) as $c) {
-        if ($anio === $principal || self::estado_cursada($c['inicio'], $c['fin'], $hoy) === 'vigente') $out[] = $c;
+        $estado = self::estado_cursada($c['inicio'], $c['fin'], $hoy);
+        if ($estado === 'vigente' || ($anio === $principal && $estado === 'proxima')) $out[] = $c;
       }
     }
     usort($out, fn($a, $b) => [$b['anio'], $a['nombre']] <=> [$a['anio'], $b['nombre']]);
     return ['anio' => $principal, 'cursos' => $out, 'fechas' => $fechas];
+  }
+
+  /**
+   * Cursada que define hoy el estado de un curso: la vigente; si no, la próxima; si no, la última. Null si no tiene fechas.
+   * @return array{anio:int,inicio:string,fin:string,estado:string}|null
+   */
+  public static function cursada_de_curso(int $curso_id): ?array {
+    return self::cursadas_por_curso()[$curso_id] ?? null;
+  }
+
+  private static ?array $por_curso = null;
+
+  private static function cursadas_por_curso(): array {
+    if (self::$por_curso !== null) return self::$por_curso;
+    $hoy = self::hoy();
+    $orden = ['vigente' => 0, 'proxima' => 1, 'archivada' => 2];
+    $out = [];
+    foreach (self::todas_las_fechas() as $anio => $cursos) {
+      foreach ($cursos as $id => $f) {
+        $x = ['anio' => $anio] + $f + ['estado' => self::estado_cursada($f['inicio'], $f['fin'], $hoy)];
+        $y = $out[$id] ?? null;
+        $d = $y ? $orden[$x['estado']] <=> $orden[$y['estado']] : -1;
+        if ($d < 0 || ($d === 0 && ($x['estado'] === 'proxima' ? $x['inicio'] < $y['inicio'] : $x['fin'] > $y['fin']))) $out[$id] = $x;
+      }
+    }
+    return self::$por_curso = $out;
+  }
+
+  /**
+   * Condición SQL: el curso `$c` está activo, o todavía no empezó. Los que no empezaron figuran inactivos, pero
+   * se tienen que poder elegir para asignarles alumnos, grupos y materias antes de su inicio.
+   */
+  public static function sql_curso_disponible(string $c): string {
+    $ids = array_keys(array_filter(self::cursadas_por_curso(), fn($x) => $x['estado'] === 'proxima'));
+    return $ids ? "($c.activo=1 OR $c.id IN (" . implode(',', array_map('intval', $ids)) . '))' : "$c.activo=1";
+  }
+
+  /** " OR $c.id IN (...)" con los cursos que tienen fechas; vacío si no hay. */
+  public static function sql_o_con_fechas(string $c): string {
+    $ids = array_keys(self::cursadas_por_curso());
+    return $ids ? " OR $c.id IN (" . implode(',', array_map('intval', $ids)) . ')' : '';
   }
 
   /** Fechas de todas las cursadas: año => curso => {inicio, fin}. Vacío si no hay ninguna. */
@@ -495,6 +555,7 @@ class NC_Calendario {
   public static function borrar_curso(int $curso_id): void {
     global $wpdb;
     if ($c = self::tabla_cursadas()) $wpdb->delete($c['t'], [$c['curso'] => $curso_id], ['%d']);
+    self::$por_curso = null;
   }
 
   private static function fecha_valida(string $f): bool {
@@ -554,6 +615,8 @@ class NC_Calendario {
       }
     }
     $wpdb->query('COMMIT');
+    self::$por_curso = null;
+    NC_Cierre::sincronizar();
     return self::get_cursadas();
   }
 }

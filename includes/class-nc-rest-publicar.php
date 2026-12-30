@@ -462,7 +462,7 @@ class NC_Rest_Publicar {
     $t_cur = self::t('cursos');
     $t_al = self::t('alumnos');
     $t_ac = self::t('alumno_cursos');
-    $cursos = (array) $wpdb->get_results("SELECT id, nombre, facultad_id, carrera_id FROM $t_cur WHERE activo=1 ORDER BY nombre", ARRAY_A);
+    $cursos = (array) $wpdb->get_results("SELECT id, nombre, facultad_id, carrera_id FROM $t_cur c WHERE " . NC_Calendario::sql_curso_disponible('c') . " ORDER BY nombre", ARRAY_A);
     $lazos = (array) $wpdb->get_results(
       "SELECT x.curso_id, a.facultad_id, a.carrera_id, COUNT(DISTINCT a.id) n FROM (
          SELECT id AS alumno_id, curso_id FROM $t_al WHERE activo=1 AND curso_id IS NOT NULL

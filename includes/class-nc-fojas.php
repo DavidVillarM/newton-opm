@@ -7,6 +7,7 @@ if (!defined('ABSPATH')) exit;
  *
  * Por ahora solo hay fojas en borrador: se crean con el botón de Administrador > Año de cursada, se pueden volver a
  * calcular y no modifican alumnos, cursos, grupos ni asistencias. El cierre de la cursada se agrega después.
+ * Solo para 2026: desde 2027 las fojas se generan solas al terminar cada curso (ver NC_Cierre).
  *
  * Tablas propias, que se crean la primera vez que se usa el botón: conducta_fojas y conducta_foja_grupos.
  */
@@ -183,7 +184,7 @@ class NC_Fojas {
     $extra = []; // grupos adicionales de hoy
     foreach ($wpdb->get_results("SELECT alumno_id, aula_id FROM " . self::t('alumno_aulas') . " WHERE activo=1", ARRAY_A) ?: [] as $r) $extra[(int) $r['alumno_id']][] = (int) $r['aula_id'];
 
-    $hoy_es = current_time('Y-m-d');
+    $hoy_es = NC_Calendario::hoy();
     $out = [];
     foreach (array_keys($ids) as $id) {
       $a = $alumnos[$id] ?? ['ci' => '', 'nombres' => '', 'apellidos' => "Alumno eliminado (#$id)", 'activo' => 0];
@@ -261,6 +262,7 @@ class NC_Fojas {
     $anio = (int) $req['anio'];
     $fechas = NC_Calendario::todas_las_fechas();
     if (empty($fechas[$anio])) return self::err("La cursada $anio no tiene fechas cargadas.");
+    if ($anio >= NC_Cierre::ANIO) return self::err("Las fojas $anio se generan solas, curso por curso, al día siguiente de su fin.");
     self::crear_tablas();
     if (!self::hay_tablas()) return self::err('No se pudieron crear las tablas de fojas.', 500);
     $t = self::t('fojas');
