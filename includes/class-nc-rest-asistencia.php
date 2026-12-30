@@ -217,6 +217,37 @@ class NC_Rest_Asistencia {
     }
   }
 
+  /**
+   * Listas de asistencia activas con el curso que muestra apply_curso_from_grupo_display (0 si no tienen, p. ej. simulacros).
+   * @return array<int,array{id:int,fecha:string,grupo_id:int,curso_id:int,curso:string}>
+   */
+  public static function listas_con_curso(): array {
+    global $wpdb;
+    $grupo = self::asistencias_has_column('grupo_id') ? 'COALESCE(s.grupo_id, s.aula_id)' : 's.aula_id';
+    $sim = self::asistencias_has_column('simulacro_id') ? 's.simulacro_id' : '0 AS simulacro_id';
+    $sub = self::asistencias_has_column('subgrupo') ? 's.subgrupo' : "'' AS subgrupo";
+    $rows = $wpdb->get_results(
+      "SELECT s.id, s.fecha, s.curso_id, $sim, $sub, $grupo AS grupo, g.nombre AS grupo_nombre, g.curso_id AS grupo_curso_id
+       FROM {$wpdb->prefix}conducta_asistencias s LEFT JOIN " . NC_DB::table_grupos() . " g ON g.id=$grupo
+       WHERE s.activo=1 ORDER BY s.fecha, s.id", ARRAY_A
+    ) ?: [];
+    $out = [];
+    foreach ($rows as $r) {
+      self::apply_curso_from_grupo_display($r);
+      $curso = (int) $r['curso_id'];
+      $out[] = ['id' => (int) $r['id'], 'fecha' => (string) $r['fecha'], 'grupo_id' => (int) $r['grupo'], 'curso_id' => $curso,
+        'curso' => $curso ? (self::curso_nombre_by_id($curso) ?: 'Curso eliminado') : ''];
+    }
+    return $out;
+  }
+
+  /** Curso de un grupo según su nombre (Mu es de CEA, CNA Virtual de CNA) o, si no lo dice, el que tiene vinculado. 0 si no hay. */
+  public static function curso_de_grupo(string $nombre, int $curso_id): int {
+    $por_nombre = self::match_curso_id_from_grupo_nombre($nombre);
+    if ($por_nombre) return $por_nombre;
+    return self::is_cna_curso_id($curso_id) && !self::is_cna_grupo_nombre($nombre) ? 0 : $curso_id;
+  }
+
   private static function ok($data, int $status = 200) {
     return new WP_REST_Response($data, $status);
   }
@@ -2293,7 +2324,7 @@ class NC_Rest_Asistencia {
    *   la cursada anterior, o si ya tiene asistencias dentro de la nueva;
    * - vinculado después de terminar esta cursada, sin asistencias en ella: es de la siguiente, si el curso se repite.
    */
-  public static function anotados_en_cursadas(array $cursos): array {
+  public static function anotados_en_cursadas(array $cursos, array $listas): array {
     if (!$cursos) return [];
     global $wpdb;
     $p = $wpdb->prefix . 'conducta_';
@@ -2307,11 +2338,15 @@ class NC_Rest_Asistencia {
        ) v GROUP BY v.alumno_id, v.curso_id", ARRAY_A
     ) ?: [];
     $marcas = [];
-    foreach ($wpdb->get_results(
-      "SELECT i.alumno_id, s.curso_id, MIN(s.fecha) AS primera, MAX(s.fecha) AS ultima
-       FROM {$p}asistencia_items i INNER JOIN {$p}asistencias s ON s.id=i.asistencia_id AND s.activo=1
-       WHERE s.curso_id IN ($ids) GROUP BY i.alumno_id, s.curso_id", ARRAY_A
-    ) ?: [] as $m) $marcas[(int) $m['alumno_id']][(int) $m['curso_id']] = [$m['primera'], $m['ultima']];
+    foreach (array_unique(array_column($cursos, 'id')) as $cid) {
+      $suyas = array_filter($listas, fn($l) => $l['curso_id'] === (int) $cid);
+      if (!$suyas) continue;
+      foreach ($wpdb->get_results(
+        "SELECT i.alumno_id, MIN(s.fecha) AS primera, MAX(s.fecha) AS ultima
+         FROM {$p}asistencia_items i INNER JOIN {$p}asistencias s ON s.id=i.asistencia_id
+         WHERE " . NC_Calendario::sql_listas($suyas) . " GROUP BY i.alumno_id", ARRAY_A
+      ) ?: [] as $m) $marcas[(int) $m['alumno_id']][(int) $cid] = [$m['primera'], $m['ultima']];
+    }
     $por_curso = [];
     foreach ($cursos as $c) $por_curso[(int) $c['id']][] = $c;
 
@@ -2370,9 +2405,10 @@ class NC_Rest_Asistencia {
     }
     // Solo alumnos anotados en la cursada vigente. Sin fechas en Año de cursada, la lista queda sin limitar.
     $cursada = self::asistencias_has_column('curso_id') ? NC_Calendario::cursadas_en_curso() : null;
-    $anotados = [];
+    $anotados = $listas = [];
     if ($cursada) {
-      $anotados = self::anotados_en_cursadas($cursada['cursos']);
+      $listas = NC_Calendario::listas($cursada['fechas']);
+      $anotados = self::anotados_en_cursadas($cursada['cursos'], $listas);
       $visibles = $mis_cursos === null ? $cursada['cursos']
         : array_values(array_filter($cursada['cursos'], fn($c) => isset($mis_cursos[$c['id']])));
       $extra['cursada'] = ['anio' => $cursada['anio'], 'cursos' => array_map(
@@ -2501,7 +2537,7 @@ class NC_Rest_Asistencia {
       foreach ($alumnos as $a) $por_anio[$a['cursada']][] = (int) $a['id'];
       $o = [];
       foreach ($por_anio as $anio => $ids_anio) {
-        $o[] = '(i.alumno_id IN (' . implode(',', $ids_anio) . ') AND ' . NC_Calendario::sql_lista_de_cursada((int) $anio, $cursada['fechas']) . ')';
+        $o[] = '(i.alumno_id IN (' . implode(',', $ids_anio) . ') AND ' . NC_Calendario::sql_lista_de_cursada((int) $anio, $listas) . ')';
       }
       $stats_where = '(' . implode(' OR ', $o) . ')';
     } else {

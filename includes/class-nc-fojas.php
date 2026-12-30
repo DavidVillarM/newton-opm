@@ -115,16 +115,14 @@ class NC_Fojas {
 
   /** Listas de asistencia con curso que no caen dentro de ninguna cursada: faltan fechas o están mal. */
   private static function listas_sin_cursada(array $fechas): array {
-    global $wpdb;
-    $en = [];
-    foreach (array_keys($fechas) as $anio) $en[] = NC_Calendario::sql_lista_de_cursada((int) $anio, $fechas);
-    $rows = $wpdb->get_results(
-      "SELECT c.nombre AS curso, COUNT(*) AS listas, MIN(s.fecha) AS desde, MAX(s.fecha) AS hasta
-       FROM " . self::t('asistencias') . " s LEFT JOIN " . self::t('cursos') . " c ON c.id=s.curso_id
-       WHERE s.activo=1 AND COALESCE(s.curso_id,0)<>0" . ($en ? ' AND NOT (' . implode(' OR ', $en) . ')' : '') . "
-       GROUP BY s.curso_id, c.nombre ORDER BY c.nombre", ARRAY_A
-    ) ?: [];
-    return array_map(fn($r) => ['curso' => $r['curso'] ?? 'Curso eliminado', 'listas' => (int) $r['listas'], 'desde' => $r['desde'], 'hasta' => $r['hasta']], $rows);
+    $out = [];
+    foreach (NC_Calendario::listas($fechas) as $l) { // vienen por fecha
+      if ($l['anio'] !== null) continue;
+      $c = &$out[$l['curso_id']];
+      $c = ['curso' => $l['curso'], 'listas' => ($c['listas'] ?? 0) + 1, 'desde' => $c['desde'] ?? $l['fecha'], 'hasta' => $l['fecha']];
+      unset($c);
+    }
+    return array_values($out);
   }
 
   /** Fojas de esa cursada según los datos de hoy. Solo lee. alumno_id => [columnas de la foja, 'grupos' => grupo_id => columnas] */
@@ -137,35 +135,42 @@ class NC_Fojas {
     $facultades = $nombres(self::t('facultades'));
     $carreras = $nombres(self::t('carreras'));
     $grupos = [];
-    foreach ($wpdb->get_results("SELECT id, nombre, curso_id FROM " . NC_DB::table_grupos(), ARRAY_A) ?: [] as $g) $grupos[(int) $g['id']] = $g;
+    foreach ($wpdb->get_results("SELECT id, nombre, curso_id FROM " . NC_DB::table_grupos(), ARRAY_A) ?: [] as $g) {
+      $grupos[(int) $g['id']] = ['curso_id' => NC_Rest_Asistencia::curso_de_grupo((string) $g['nombre'], (int) $g['curso_id'])] + $g;
+    }
+    $becas = NC_Calendario::cursos_becas();
     $con_fechas = []; // cursos con cursada en algún año
     foreach ($fechas as $de_ese) $con_fechas += $de_ese;
 
-    $anotados = NC_Rest_Asistencia::anotados_en_cursadas(NC_Calendario::cursos_de_cursada($anio, $fechas));
+    $listas = NC_Calendario::listas($fechas);
+    $anotados = NC_Rest_Asistencia::anotados_en_cursadas(NC_Calendario::cursos_de_cursada($anio, $fechas), $listas);
 
     // Asistencia de la cursada, por alumno, grupo y curso. Las listas sin curso son simulacros: cuentan para el
     // promedio, pero no dicen a qué grupo pertenecía el alumno.
-    $marcas = $wpdb->get_results(
-      "SELECT i.alumno_id, COALESCE(s.curso_id,0) AS curso_id,
-              IF(COALESCE(s.curso_id,0)=0, 0, COALESCE(s.grupo_id, s.aula_id, 0)) AS grupo_id,
-              MIN(s.fecha) AS desde, MAX(s.fecha) AS hasta, COUNT(*) AS listas,
-              COALESCE(SUM(COALESCE(m.asistio, i.asistio)),0) AS presentes
-       FROM " . self::t('asistencia_items') . " i
-       INNER JOIN " . self::t('asistencias') . " s ON s.id=i.asistencia_id AND s.activo=1
-       LEFT JOIN " . self::t('asistencia_modificaciones') . " m ON m.asistencia_id=i.asistencia_id AND m.asistencia_item_id=i.id
-       WHERE " . NC_Calendario::sql_lista_de_cursada($anio, $fechas) . "
-       GROUP BY i.alumno_id, 2, 3", ARRAY_A
-    );
-    if ($marcas === null || $wpdb->last_error) return [];
+    $por_curso = [];
+    foreach ($listas as $l) if ($l['anio'] === $anio) $por_curso[$l['curso_id']][] = $l;
     $por_alumno = [];
-    foreach ($marcas as $m) $por_alumno[(int) $m['alumno_id']][] = $m;
+    foreach ($por_curso as $cid => $suyas) {
+      $grupo = $cid ? 'COALESCE(s.grupo_id, s.aula_id, 0)' : '0';
+      $marcas = $wpdb->get_results(
+        "SELECT i.alumno_id, $grupo AS grupo_id, MIN(s.fecha) AS desde, MAX(s.fecha) AS hasta, COUNT(*) AS listas,
+                COALESCE(SUM(COALESCE(m.asistio, i.asistio)),0) AS presentes
+         FROM " . self::t('asistencia_items') . " i
+         INNER JOIN " . self::t('asistencias') . " s ON s.id=i.asistencia_id
+         LEFT JOIN " . self::t('asistencia_modificaciones') . " m ON m.asistencia_id=i.asistencia_id AND m.asistencia_item_id=i.id
+         WHERE " . NC_Calendario::sql_listas($suyas) . "
+         GROUP BY 1, 2", ARRAY_A
+      );
+      if ($marcas === null || $wpdb->last_error) return [];
+      foreach ($marcas as $m) $por_alumno[(int) $m['alumno_id']][] = $m + ['curso_id' => $cid];
+    }
 
     $ids = $anotados + $por_alumno;
     if ($primera) {
       // En la primera cursada entra también todo alumno activo que no esté anotado en una posterior.
       $despues = [];
       foreach (array_keys($fechas) as $otro) {
-        if ($otro > $anio) $despues += NC_Rest_Asistencia::anotados_en_cursadas(NC_Calendario::cursos_de_cursada($otro, $fechas));
+        if ($otro > $anio) $despues += NC_Rest_Asistencia::anotados_en_cursadas(NC_Calendario::cursos_de_cursada($otro, $fechas), $listas);
       }
       foreach ($wpdb->get_col($wpdb->prepare("SELECT id FROM $al WHERE activo=1 AND created_at < %s", ($anio + 1) . '-01-01')) ?: [] as $id) {
         if (!isset($despues[(int) $id])) $ids[(int) $id] = true;
@@ -208,6 +213,7 @@ class NC_Fojas {
       foreach ($hoy as $gid) {
         if (!isset($grupos[$gid])) continue;
         $gc = (int) $grupos[$gid]['curso_id'];
+        if (isset($becas[$gc])) $gc = array_key_first(array_intersect_key($suyos, $becas)) ?? $gc; // comparten grupos
         $es_de_esta = isset($gs[$gid]) || isset($suyos[$gc]) || ($primera && (!$gc || !isset($con_fechas[$gc]) || isset($fechas[$anio][$gc])));
         if (!$es_de_esta) continue;
         $gs[$gid] = ($gs[$gid] ?? ['desde' => null, 'hasta' => null, 'listas' => 0, 'presentes' => 0, 'cursos' => $gc ? [$gc => 0] : []]) + ['actual' => 1];
