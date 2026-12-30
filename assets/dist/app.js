@@ -1618,6 +1618,7 @@
         { label: 'Asignación masiva', screen: 'asignacion-masiva', perm: 'students' },
         { label: 'Nuevo alumno', screen: 'nuevo', perm: 'students' },
         { label: 'Importar alumnos', screen: 'importar', perm: 'students' },
+        { label: 'Año de cursada', screen: 'cursadas', perm: 'admin' },
         { label: 'Cursos', screen: 'cursos', perm: 'courses' },
         { label: 'Grupos', screen: 'aulas', perm: 'aulas' },
         { label: 'Facultades / Carreras', screen: 'facultades', perm: 'facultades' },
@@ -1965,6 +1966,7 @@
     'asignacion-masiva': 'admin-main',
     nuevo: 'admin-main',
     importar: 'admin-main',
+    cursadas: 'admin-main',
     cursos: 'admin-main',
     aulas: 'admin-main',
     facultades: 'admin-main',
@@ -1988,6 +1990,7 @@
       nuevo: renderNuevoAlumno,
       importar: renderImportarAlumnos,
       cursos: renderCursosCrud,
+      cursadas: renderCursadas,
       aulas: renderAulasCrud,
       facultades: renderFacultadesCarrerasCrud,
       materias: renderMateriasAdmin,
@@ -2148,7 +2151,7 @@
     }
 
     if (id === 'admin-main' || route.mainTab === 'admin-main') {
-      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursos', 'aulas', 'facultades', 'materias', 'docentes'];
+      const adminScreens = ['asignacion-masiva', 'nuevo', 'importar', 'cursadas', 'cursos', 'aulas', 'facultades', 'materias', 'docentes'];
       let screen = (route.screen && adminScreens.includes(route.screen)) ? route.screen : null;
       if (!screen) {
         const group = document.querySelector('.opm-nav-group[data-tab="admin-main"]');
@@ -6570,6 +6573,138 @@
         setLoading(false);
       }
     }
+  }
+
+  // ===================== AÑO DE CURSADA =====================
+  function renderCursadas() {
+    const ESTADOS = {
+      sin_fechas: ['Sin fechas', '#6b7280'], proxima: ['Próxima', '#b45309'],
+      vigente: ['Vigente', '#15803d'], archivada: ['Archivada', '#6b7280'],
+    };
+    view.innerHTML = '';
+    const card = el('div', { class: 'nc-card' }, `
+      <h3 style="margin:0 0 6px">Año de cursada</h3>
+      <p class="nc-mini" style="margin:0 0 12px">Fecha de inicio y de fin de cada curso en cada año. Desde el día siguiente a su fin, la cursada queda archivada.</p>
+      <div id="cursada_anios" class="nc-row" style="gap:8px;margin-bottom:12px"></div>
+      <div id="cursada_cuerpo"><p style="color:#666">Cargando…</p></div>
+    `);
+    view.appendChild(card);
+    const aniosEl = card.querySelector('#cursada_anios');
+    const cuerpo = card.querySelector('#cursada_cuerpo');
+    let datos = null;
+    let anio = null;
+    let borrador = {}; // año -> curso_id -> {inicio, fin}: lo escrito y todavía no guardado
+    const abiertas = new Set(); // archivadas con las fechas abiertas para corregir ("año-curso")
+
+    /** Estado de todo un año según sus cursos. */
+    function estadoAnio(a) {
+      return ['vigente', 'proxima', 'archivada'].find(e => a.cursos.some(c => c.estado === e)) || 'sin_fechas';
+    }
+
+    function usar(res) {
+      datos = res;
+      if (!datos.anios.some(a => a.anio === anio)) anio = datos.principal;
+    }
+
+    async function cargar() {
+      try {
+        usar(await api('/cursadas'));
+        pintar();
+      } catch (e) {
+        cuerpo.innerHTML = `<p style="color:#b00020">No se pudieron cargar las cursadas: ${escapeHtml(e.message)}</p>`;
+      }
+    }
+
+    function agregarAnio(n) {
+      const base = datos.anios[datos.anios.length - 1];
+      datos.anios.push({ anio: n, cursos: base.cursos.map(c => ({ ...c, inicio: null, fin: null, estado: 'sin_fechas' })) });
+      anio = n;
+      pintar();
+      toast(`${n} queda guardado cuando cargues su primera fecha.`);
+    }
+
+    function pintar() {
+      aniosEl.innerHTML = '';
+      datos.anios.forEach(a => {
+        const b = el('button', { class: 'nc-tab', type: 'button', 'data-active': a.anio === anio ? '1' : '0' });
+        b.textContent = `${a.anio} · ${ESTADOS[estadoAnio(a)][0]}`;
+        b.onclick = () => { anio = a.anio; pintar(); };
+        aniosEl.appendChild(b);
+      });
+      const siguiente = datos.anios[datos.anios.length - 1].anio + 1;
+      const mas = el('button', { class: 'nc-btn secondary', type: 'button', id: 'cursada_agregar' });
+      mas.textContent = `+ ${siguiente}`;
+      mas.onclick = () => agregarAnio(siguiente);
+      aniosEl.appendChild(mas);
+
+      const cursosAnio = datos.anios.find(a => a.anio === anio).cursos;
+      const archivadas = cursosAnio.filter(c => c.estado === 'archivada');
+      const resto = cursosAnio.filter(c => c.estado !== 'archivada');
+      const tabla = (lista) => `
+        <div style="overflow:auto">
+          <table>
+            <thead><tr><th>Curso</th><th>Inicio</th><th>Fin</th><th>Estado</th></tr></thead>
+            <tbody>${lista.map(filaCursada).join('')}</tbody>
+          </table>
+        </div>`;
+      cuerpo.innerHTML = (resto.length ? tabla(resto) : '')
+        + (archivadas.length ? `<h4 style="margin:18px 0 8px">Archivadas</h4>${tabla(archivadas)}` : '')
+        + `<div style="margin-top:14px"><button class="nc-btn" type="button" id="cursada_guardar">Guardar fechas</button></div>`;
+
+      cuerpo.querySelectorAll('input[data-f]').forEach(inp => {
+        inp.oninput = () => {
+          const id = inp.closest('tr').dataset.id;
+          const c = cursosAnio.find(x => String(x.curso_id) === id);
+          const b = (borrador[anio] = borrador[anio] || {});
+          b[id] = b[id] || { inicio: c.inicio || '', fin: c.fin || '' };
+          b[id][inp.dataset.f] = inp.value;
+        };
+      });
+      cuerpo.querySelectorAll('[data-abrir]').forEach(btn => {
+        btn.onclick = () => { abiertas.add(`${anio}-${btn.dataset.abrir}`); pintar(); };
+      });
+      const guardarBtn = cuerpo.querySelector('#cursada_guardar');
+      guardarBtn.onclick = withButtonLock(guardarBtn, guardar, { loadingText: 'Guardando...' });
+    }
+
+    function filaCursada(c) {
+      const b = (borrador[anio] || {})[c.curso_id];
+      const v = b || { inicio: c.inicio || '', fin: c.fin || '' };
+      const editable = c.estado !== 'archivada' || b || abiertas.has(`${anio}-${c.curso_id}`);
+      const [txt, color] = ESTADOS[c.estado];
+      const celda = (k, nombre) => editable
+        ? `<input type="date" data-f="${k}" value="${escapeAttr(v[k])}" aria-label="${nombre} de ${escapeAttr(c.nombre)}" />`
+        : escapeHtml(v[k].split('-').reverse().join('/'));
+      return `<tr data-id="${c.curso_id}">
+        <td title="${escapeAttr(c.nombre_completo || '')}">${escapeHtml(c.nombre)}</td>
+        <td>${celda('inicio', 'Inicio')}</td>
+        <td>${celda('fin', 'Fin')}</td>
+        <td><span style="color:${color};font-weight:600">${txt}</span>${editable ? '' : ` <button class="nc-btn secondary small" type="button" data-abrir="${c.curso_id}">Cambiar fechas</button>`}</td>
+      </tr>`;
+    }
+
+    async function guardar() {
+      // Un campo de fecha a medio escribir llega vacío: se avisa para no borrar la fecha guardada.
+      const malo = [...cuerpo.querySelectorAll('input[data-f]')].find(i => i.validity && i.validity.badInput);
+      if (malo) { malo.focus(); return toast('Hay una fecha incompleta.', 'err'); }
+      const cambios = Object.entries(borrador[anio] || {}).map(([id, f]) => ({ curso_id: Number(id), inicio: f.inicio, fin: f.fin }));
+      if (!cambios.length) return toast('No hay cambios para guardar.');
+      setLoading(true);
+      try {
+        const res = await api(`/cursadas/${anio}`, { method: 'PUT', body: JSON.stringify({ cursos: cambios }) });
+        delete borrador[anio];
+        [...abiertas].forEach(k => { if (k.startsWith(`${anio}-`)) abiertas.delete(k); });
+        usar(res);
+        pintar();
+        toast('Fechas guardadas.');
+      } catch (e) {
+        toast('ERROR: ' + e.message, 'err');
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    cargar();
   }
 
   // ===================== CRUD: AULAS =====================

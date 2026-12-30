@@ -900,6 +900,7 @@ class NC_Rest {
 
     $ok = $wpdb->delete($t_cur, ['id' => $id], ['%d']);
     if ($ok === false) return self::db_fail('No se pudo eliminar.');
+    NC_Calendario::borrar_curso($id);
     return self::ok(['ok' => true]);
   }
 

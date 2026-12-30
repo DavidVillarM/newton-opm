@@ -11,6 +11,10 @@ if (!defined('ABSPATH')) exit;
  * Fuente: "Calendario Medicina 2027" y anexo del reglamento. Las fechas de corte son fijas; las demás pueden variar.
  *
  * Ruta: GET /calendario?anio=2027  (docentes, oficina y administradores)
+ *
+ * Año de cursada: fechas de inicio y fin de cada curso por año (tabla conducta_cursadas). Una cursada queda
+ * archivada desde el día siguiente a su fin. El año es el de la cursada, no el del calendario: la 2027 puede empezar en 2026.
+ * Rutas: GET /cursadas, PUT /cursadas/{anio}  (solo administradores)
  */
 class NC_Calendario {
 
@@ -222,6 +226,20 @@ class NC_Calendario {
       'callback'            => [__CLASS__, 'get_calendario'],
       'permission_callback' => [__CLASS__, 'can_view'],
     ]);
+    register_rest_route($ns, '/cursadas', [
+      'methods'             => WP_REST_Server::READABLE,
+      'callback'            => [__CLASS__, 'get_cursadas'],
+      'permission_callback' => [__CLASS__, 'can_manage'],
+    ]);
+    register_rest_route($ns, '/cursadas/(?P<anio>\d{4})', [
+      'methods'             => 'PUT',
+      'callback'            => [__CLASS__, 'guardar_cursadas'],
+      'permission_callback' => [__CLASS__, 'can_manage'],
+    ]);
+  }
+
+  public static function can_manage(): bool {
+    return NC_Roles::user_is_admin();
   }
 
   public static function can_view(): bool {
@@ -264,5 +282,162 @@ class NC_Calendario {
       'fechas' => $fechas,
       'examenes' => $examenes,
     ], 200);
+  }
+
+  // ---------------- Año de cursada ----------------
+
+  /** Primer año con cursadas en el sistema. */
+  const PRIMERA_CURSADA = 2026;
+
+  /**
+   * Tabla de cursadas y nombre de sus columnas de año y fechas. La crea si falta.
+   * Si ya existe (la pantalla estuvo antes en el sitio sin pasar por el repositorio) no la modifica:
+   * usa sus columnas con el nombre que tengan. Devuelve null si no las reconoce.
+   */
+  private static function tabla_cursadas(): ?array {
+    global $wpdb;
+    $t = $wpdb->prefix . 'conducta_cursadas';
+    if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($t))) !== $t) {
+      $wpdb->query("CREATE TABLE IF NOT EXISTS $t (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        anio SMALLINT UNSIGNED NOT NULL,
+        curso_id BIGINT UNSIGNED NOT NULL,
+        inicio DATE NOT NULL,
+        fin DATE NOT NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY anio_curso (anio, curso_id)
+      ) " . $wpdb->get_charset_collate());
+    }
+    $hay = $wpdb->get_col("SHOW COLUMNS FROM $t") ?: [];
+    $buscar = fn(array $nombres) => array_values(array_intersect($nombres, $hay))[0] ?? null;
+    $r = [
+      't'      => $t,
+      'anio'   => $buscar(['anio', 'cursada', 'year']),
+      'curso'  => $buscar(['curso_id']),
+      'inicio' => $buscar(['inicio', 'fecha_inicio', 'desde']),
+      'fin'    => $buscar(['fin', 'fecha_fin', 'hasta']),
+    ];
+    return in_array(null, $r, true) ? null : $r;
+  }
+
+  private static function sin_tabla_cursadas(): WP_Error {
+    return new WP_Error('nc_db_error', 'No se pudo leer la tabla de cursadas (conducta_cursadas).', ['status' => 500]);
+  }
+
+  /** Antes del inicio: proxima. Entre las dos fechas: vigente. Desde el día siguiente al fin: archivada. */
+  public static function estado_cursada(?string $inicio, ?string $fin, string $hoy): string {
+    if (!$inicio || !$fin) return 'sin_fechas';
+    if ($hoy < $inicio) return 'proxima';
+    return $hoy <= $fin ? 'vigente' : 'archivada';
+  }
+
+  /** @return array<int,array<int,array{inicio:string,fin:string}>> año => curso => fechas */
+  private static function fechas_cursadas(array $c): array {
+    global $wpdb;
+    $out = [];
+    $rows = $wpdb->get_results(
+      "SELECT x.{$c['anio']} AS anio, x.{$c['curso']} AS curso_id, x.{$c['inicio']} AS inicio, x.{$c['fin']} AS fin
+       FROM {$c['t']} x INNER JOIN {$wpdb->prefix}conducta_cursos cu ON cu.id=x.{$c['curso']}
+       WHERE x.{$c['inicio']} IS NOT NULL AND x.{$c['fin']} IS NOT NULL", ARRAY_A
+    ) ?: [];
+    foreach ($rows as $r) {
+      $out[(int) $r['anio']][(int) $r['curso_id']] = ['inicio' => substr($r['inicio'], 0, 10), 'fin' => substr($r['fin'], 0, 10)];
+    }
+    return $out;
+  }
+
+  public static function get_cursadas() {
+    global $wpdb;
+    $c = self::tabla_cursadas();
+    if (!$c) return self::sin_tabla_cursadas();
+    $fechas = self::fechas_cursadas($c);
+    $hoy = current_time('Y-m-d');
+    $cursos = $wpdb->get_results("SELECT id, nombre, nombre_completo, activo FROM {$wpdb->prefix}conducta_cursos ORDER BY nombre", ARRAY_A) ?: [];
+    $anios = [];
+    $por_estado = [];
+    foreach (range(self::PRIMERA_CURSADA, max(array_merge([self::ANIO], array_keys($fechas)))) as $anio) {
+      $lista = [];
+      foreach ($cursos as $cu) {
+        $f = $fechas[$anio][(int) $cu['id']] ?? ['inicio' => null, 'fin' => null];
+        $estado = self::estado_cursada($f['inicio'], $f['fin'], $hoy);
+        $por_estado[$estado][] = $anio;
+        $lista[] = [
+          'curso_id' => (int) $cu['id'], 'nombre' => $cu['nombre'], 'nombre_completo' => $cu['nombre_completo'],
+          'activo' => (int) $cu['activo'], 'inicio' => $f['inicio'], 'fin' => $f['fin'], 'estado' => $estado,
+        ];
+      }
+      $anios[] = ['anio' => $anio, 'cursos' => $lista];
+    }
+    // Principal: el último año con cursos vigentes; si no hay, el próximo en empezar; si no, el último con fechas.
+    $principal = !empty($por_estado['vigente']) ? max($por_estado['vigente'])
+      : (!empty($por_estado['proxima']) ? min($por_estado['proxima'])
+      : (!empty($por_estado['archivada']) ? max($por_estado['archivada']) : self::ANIO));
+    return new WP_REST_Response(['hoy' => $hoy, 'principal' => $principal, 'anios' => $anios], 200);
+  }
+
+  /** Al eliminar un curso se van también sus fechas de cursada. */
+  public static function borrar_curso(int $curso_id): void {
+    global $wpdb;
+    if ($c = self::tabla_cursadas()) $wpdb->delete($c['t'], [$c['curso'] => $curso_id], ['%d']);
+  }
+
+  private static function fecha_valida(string $f): bool {
+    $d = DateTime::createFromFormat('!Y-m-d', $f);
+    return $d && $d->format('Y-m-d') === $f;
+  }
+
+  /** Body: {cursos:[{curso_id, inicio, fin}]}. Solo cambia los cursos enviados; las dos fechas vacías borran la cursada. */
+  public static function guardar_cursadas(WP_REST_Request $req) {
+    global $wpdb;
+    $c = self::tabla_cursadas();
+    if (!$c) return self::sin_tabla_cursadas();
+    $err = fn(string $m) => new WP_Error('nc_error', $m, ['status' => 400]);
+    $anio = (int) $req['anio'];
+    $fechas = self::fechas_cursadas($c);
+    $ultimo = max(array_merge([self::ANIO], array_keys($fechas)));
+    if ($anio < self::PRIMERA_CURSADA || $anio > $ultimo + 1) return $err('Año de cursada inválido.');
+    $p = $req->get_json_params();
+    $filas = is_array($p) && is_array($p['cursos'] ?? null) ? $p['cursos'] : [];
+    if (!$filas) return $err('No hay fechas para guardar.');
+
+    $nombres = [];
+    foreach ($wpdb->get_results("SELECT id, nombre FROM {$wpdb->prefix}conducta_cursos", ARRAY_A) ?: [] as $cu) $nombres[(int) $cu['id']] = $cu['nombre'];
+    $cambios = [];
+    foreach ($filas as $f) {
+      $id = is_array($f) ? (int) ($f['curso_id'] ?? 0) : 0;
+      if (!isset($nombres[$id])) return $err('Curso inexistente.');
+      $n = $nombres[$id];
+      $ini = is_string($f['inicio'] ?? null) ? trim($f['inicio']) : '';
+      $fin = is_string($f['fin'] ?? null) ? trim($f['fin']) : '';
+      if ($ini === '' && $fin === '') { $cambios[$id] = null; continue; }
+      if ($ini === '' || $fin === '') return $err("$n: faltan completar las dos fechas.");
+      if (!self::fecha_valida($ini) || !self::fecha_valida($fin)) return $err("$n: fecha inválida.");
+      if ($fin < $ini) return $err("$n: la fecha de fin es anterior a la de inicio.");
+      if ((int) substr($ini, 0, 4) < $anio - 1 || (int) substr($fin, 0, 4) > $anio + 1) return $err("$n: las fechas no corresponden a la cursada $anio.");
+      foreach ($fechas as $otro => $de_ese) {
+        if ($otro === $anio || !isset($de_ese[$id])) continue;
+        if ($ini <= $de_ese[$id]['fin'] && $fin >= $de_ese[$id]['inicio']) return $err("$n: se superpone con su cursada $otro.");
+      }
+      $cambios[$id] = [$ini, $fin];
+    }
+
+    $wpdb->query('START TRANSACTION');
+    foreach ($cambios as $id => $par) {
+      $donde = [$c['anio'] => $anio, $c['curso'] => $id];
+      if ($par === null) $ok = $wpdb->delete($c['t'], $donde, ['%d', '%d']);
+      else {
+        $datos = [$c['inicio'] => $par[0], $c['fin'] => $par[1]];
+        $existe = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM {$c['t']} WHERE {$c['anio']}=%d AND {$c['curso']}=%d", $anio, $id));
+        $ok = $existe
+          ? $wpdb->update($c['t'], $datos, $donde, ['%s', '%s'], ['%d', '%d'])
+          : $wpdb->insert($c['t'], $donde + $datos, ['%d', '%d', '%s', '%s']);
+      }
+      if ($ok === false) {
+        $wpdb->query('ROLLBACK');
+        return new WP_Error('nc_db_error', 'No se pudieron guardar las fechas.', ['status' => 500]);
+      }
+    }
+    $wpdb->query('COMMIT');
+    return self::get_cursadas();
   }
 }
