@@ -3812,6 +3812,7 @@
           <button type="button" class="nc-btn" id="nc-asis-list-export-xlsx" style="background:#1b5e20;color:#fff;border:1px solid #1b5e20;padding:8px 20px" title="Excel con fondo verde (Sí) y rojo (No)">Exportar Excel (colores)</button>
         </div>
         <p id="nc-asis-list-mis-cursos" style="display:none;margin:0 0 12px;color:#555"></p>
+        <p id="nc-asis-list-cursada" style="display:none;margin:0 0 12px;color:#555"></p>
         <div id="nc-asis-list-table-wrap"></div>
       </div>
     `;
@@ -3971,11 +3972,12 @@
       let historialQuery = '';
       if (fechaDesde) historialQuery += (historialQuery ? '&' : '') + 'fecha_desde=' + encodeURIComponent(fechaDesde);
       if (fechaHasta) historialQuery += (historialQuery ? '&' : '') + 'fecha_hasta=' + encodeURIComponent(fechaHasta);
-      historialQuery = historialQuery ? ('?' + historialQuery) : '';
+      const cursadaDe = new Map(allItems.map(al => [Number(al.id), Number(al.cursada) || 0]));
 
       for (const chunk of chunks) {
         const batchResults = await Promise.all(chunk.map(async (alumnoId) => {
-          const historial = await api('/asistencia/alumno/' + alumnoId + '/historial' + historialQuery);
+          const q = [historialQuery, cursadaDe.get(alumnoId) ? 'cursada=' + cursadaDe.get(alumnoId) : ''].filter(Boolean).join('&');
+          const historial = await api('/asistencia/alumno/' + alumnoId + '/historial' + (q ? '?' + q : ''));
           return { alumnoId, items: (historial && historial.items) ? historial.items : [] };
         }));
 
@@ -4105,6 +4107,23 @@
       filterCtrls.carrera.setOptions(list, { keepSelection: true });
     }
 
+    // El servidor limita la lista a la cursada vigente: se avisa y el filtro Curso ofrece solo sus cursos, activos o no.
+    function mostrarCursada(cursada) {
+      const p = contentEl.querySelector('#nc-asis-list-cursada');
+      if (!cursada || !p) return;
+      const cursosCursada = cursada.cursos || [];
+      const fecha = (ymd) => String(ymd || '').split('-').reverse().join('/');
+      const anteriores = cursosCursada.filter(c => c.anio !== cursada.anio);
+      p.style.display = '';
+      p.textContent = 'Cursada ' + cursada.anio + ': ' + allItems.length + (allItems.length === 1 ? ' alumno.' : ' alumnos.')
+        + (anteriores.length ? ' Incluye ' + anteriores.map(c => c.nombre + ' ' + c.anio + ', vigente hasta el ' + fecha(c.fin)).join('; ') + '.' : '')
+        + ' El promedio cuenta solo la asistencia de esa cursada.';
+      if (filterCtrls.curso) {
+        const unicos = Array.from(new Map(cursosCursada.map(c => [Number(c.id), c])).values());
+        filterCtrls.curso.setOptions(unicos, { keepSelection: true });
+      }
+    }
+
     async function loadLista() {
       const ids = getListaFilterIds();
       const search = (contentEl.querySelector('#nc-asis-list-search') || {}).value || '';
@@ -4135,6 +4154,7 @@
             ? 'Se muestran solo los alumnos de sus cursos: ' + misCursos.join(', ') + '.'
             : 'Todavía no tiene cursos: ninguna de sus materias está asignada a un curso activo. Consulte con administración.';
         }
+        mostrarCursada(res && res.cursada);
         const sortFn = (a, b) => {
           if (listSortBy === 'pct-asc' || listSortBy === 'pct-desc') {
             const pa = Number(a.porcentaje ?? 0);
@@ -4360,6 +4380,7 @@
 
     function renderBody(a, historial, listIndex, fechaDesde, fechaHasta) {
       const idx = listIndex ?? currentIndex;
+      const enLista = list.find(x => Number(x.id) === Number(a.id)); // promedio de la cursada, tal como figura en la lista
       const resumen = historial.resumen || {};
       const pct = resumen.porcentaje ?? 0;
       const color = pct < 30 ? '#c62828' : pct < 70 ? '#f9a825' : '#2e7d32';
@@ -4385,6 +4406,7 @@
           </div>
         </div>
         <h4 style="margin:0 0 8px;font-size:15px;font-weight:600;color:#333">Estadísticas de asistencia</h4>
+        ${enLista && enLista.cursada ? '<p style="margin:0 0 4px;font-size:15px">Cursada ' + Number(enLista.cursada) + ': <strong>' + escapeHtml(enLista.promedio_texto || '0/0') + '</strong> (' + Number(enLista.porcentaje || 0) + '%)</p><p style="margin:0;font-size:12px;color:#777">Todo el historial, según las fechas elegidas abajo:</p>' : ''}
         <p id="nc-asis-hist-stats" style="margin:0 0 20px;font-size:15px"><span style="color:${color};font-weight:700">${resumen.promedio_texto || '0/0'}</span> (${pct}%)</p>
         <h4 style="margin:0 0 8px;font-size:15px;font-weight:600;color:#333">Historial de asistencia <span style="font-weight:400;color:#777;font-size:13px">(más reciente arriba)</span></h4>
         <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:16px">

@@ -368,11 +368,81 @@ class NC_Calendario {
       }
       $anios[] = ['anio' => $anio, 'cursos' => $lista];
     }
-    // Principal: el último año con cursos vigentes; si no hay, el próximo en empezar; si no, el último con fechas.
-    $principal = !empty($por_estado['vigente']) ? max($por_estado['vigente'])
+    return new WP_REST_Response(['hoy' => $hoy, 'principal' => self::anio_principal($por_estado), 'anios' => $anios], 200);
+  }
+
+  /** El último año con cursos vigentes; si no hay, el próximo en empezar; si no, el último con fechas. */
+  private static function anio_principal(array $por_estado): int {
+    return !empty($por_estado['vigente']) ? max($por_estado['vigente'])
       : (!empty($por_estado['proxima']) ? min($por_estado['proxima'])
       : (!empty($por_estado['archivada']) ? max($por_estado['archivada']) : self::ANIO));
-    return new WP_REST_Response(['hoy' => $hoy, 'principal' => $principal, 'anios' => $anios], 200);
+  }
+
+  /**
+   * Cursadas que muestran las pantallas del día a día: todos los cursos de la cursada principal (hayan empezado
+   * o no) y los de años anteriores que siguen vigentes por fecha (p. ej. CAPS 2026 hasta febrero de 2027).
+   * Decide por las fechas, no por el interruptor Activo del curso.
+   * @return array{anio:int,cursos:array,fechas:array}|null cursos: ver cursos_de_cursada().
+   *         null si no hay fechas cargadas
+   */
+  public static function cursadas_en_curso(): ?array {
+    $fechas = self::todas_las_fechas();
+    if (!$fechas) return null;
+    $hoy = current_time('Y-m-d');
+    $por_estado = [];
+    foreach ($fechas as $anio => $cursos) {
+      foreach ($cursos as $f) $por_estado[self::estado_cursada($f['inicio'], $f['fin'], $hoy)][] = $anio;
+    }
+    $principal = self::anio_principal($por_estado);
+    $out = [];
+    foreach (array_keys($fechas) as $anio) {
+      if ($anio > $principal) continue;
+      foreach (self::cursos_de_cursada($anio, $fechas) as $c) {
+        if ($anio === $principal || self::estado_cursada($c['inicio'], $c['fin'], $hoy) === 'vigente') $out[] = $c;
+      }
+    }
+    usort($out, fn($a, $b) => [$b['anio'], $a['nombre']] <=> [$a['anio'], $b['nombre']]);
+    return ['anio' => $principal, 'cursos' => $out, 'fechas' => $fechas];
+  }
+
+  /** Fechas de todas las cursadas: año => curso => {inicio, fin}. Vacío si no hay ninguna. */
+  public static function todas_las_fechas(): array {
+    $c = self::tabla_cursadas();
+    return $c ? self::fechas_cursadas($c) : [];
+  }
+
+  /**
+   * Cursos con fechas en ese año. fin_anterior: fin de la cursada anterior del mismo curso; se_repite: tiene otra después.
+   * @return array<int,array{id:int,nombre:string,anio:int,inicio:string,fin:string,fin_anterior:?string,se_repite:bool}>
+   */
+  public static function cursos_de_cursada(int $anio, array $fechas): array {
+    global $wpdb;
+    $nombres = array_column($wpdb->get_results("SELECT id, nombre FROM {$wpdb->prefix}conducta_cursos", ARRAY_A) ?: [], 'nombre', 'id');
+    $out = [];
+    foreach ($fechas[$anio] ?? [] as $id => $f) {
+      $antes = [];
+      $despues = false;
+      foreach ($fechas as $otro => $de_ese) {
+        if (!isset($de_ese[$id])) continue;
+        if ($otro < $anio) $antes[] = $de_ese[$id]['fin'];
+        if ($otro > $anio) $despues = true;
+      }
+      $out[] = ['id' => $id, 'nombre' => (string) ($nombres[$id] ?? ''), 'anio' => $anio] + $f
+        + ['fin_anterior' => $antes ? max($antes) : null, 'se_repite' => $despues];
+    }
+    return $out;
+  }
+
+  /** Condición SQL: la lista de asistencia `s` pertenece a la cursada de ese año, según su curso y su fecha. */
+  public static function sql_lista_de_cursada(int $anio, ?array $fechas = null): string {
+    $fechas = $fechas ?? self::todas_las_fechas();
+    $o = [];
+    foreach ($fechas[$anio] ?? [] as $id => $f) {
+      $o[] = sprintf("(s.curso_id=%d AND s.fecha BETWEEN '%s' AND '%s')", $id, esc_sql($f['inicio']), esc_sql($f['fin']));
+    }
+    // Listas sin curso (simulacros): por año calendario, dentro de la misma cursada.
+    $o[] = "(COALESCE(s.curso_id,0)=0 AND s.fecha BETWEEN '$anio-01-01' AND '$anio-12-31')";
+    return '(' . implode(' OR ', $o) . ')';
   }
 
   /** Al eliminar un curso se van también sus fechas de cursada. */
