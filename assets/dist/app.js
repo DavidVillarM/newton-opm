@@ -6649,7 +6649,9 @@
         </div>`;
       cuerpo.innerHTML = (resto.length ? tabla(resto) : '')
         + (archivadas.length ? `<h4 style="margin:18px 0 8px">Archivadas</h4>${tabla(archivadas)}` : '')
-        + `<div style="margin-top:14px"><button class="nc-btn" type="button" id="cursada_guardar">Guardar fechas</button></div>`;
+        + `<div style="margin-top:14px"><button class="nc-btn" type="button" id="cursada_guardar">Guardar fechas</button></div>`
+        + '<div id="cursada_fojas" style="margin-top:22px"></div>';
+      if (window.NC_Fojas && cursosAnio.some(c => c.inicio)) window.NC_Fojas.montar(cuerpo.querySelector('#cursada_fojas'), anio);
 
       cuerpo.querySelectorAll('input[data-f]').forEach(inp => {
         inp.oninput = () => {

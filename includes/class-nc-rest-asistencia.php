@@ -2286,13 +2286,14 @@ class NC_Rest_Asistencia {
   // ---------------- Lista alumnos (con promedio asistencia) ----------------
 
   /**
-   * Alumnos anotados en las cursadas en curso: alumno_id => [curso_id => año].
+   * Alumnos anotados en esos cursos (ver NC_Calendario::cursos_de_cursada): alumno_id => [curso_id => año].
    * El alumno no guarda el año en que se anotó, así que se deduce:
    * - curso sin cursada anterior ni asistencias anteriores del alumno: está anotado;
    * - curso que ya se dictó antes (p. ej. CEA 2026 y 2027): solo si se lo vinculó al curso después de terminar
-   *   la cursada anterior, o si ya tiene asistencias dentro de la nueva.
+   *   la cursada anterior, o si ya tiene asistencias dentro de la nueva;
+   * - vinculado después de terminar esta cursada, sin asistencias en ella: es de la siguiente, si el curso se repite.
    */
-  private static function anotados_en_cursadas(array $cursos): array {
+  public static function anotados_en_cursadas(array $cursos): array {
     if (!$cursos) return [];
     global $wpdb;
     $p = $wpdb->prefix . 'conducta_';
@@ -2324,6 +2325,7 @@ class NC_Rest_Asistencia {
         $vinculo_nuevo = $c['fin_anterior'] !== null && $v['desde'] !== null && $v['desde'] > $c['fin_anterior'];
         $asistio = $ultima !== null && $ultima >= $c['inicio'] && $primera <= $c['fin'];
         if ($dictado_antes && !$vinculo_nuevo && !$asistio) continue;
+        if ($c['se_repite'] && !$asistio && $v['desde'] !== null && $v['desde'] > $c['fin']) continue;
         $out[$aid][$cid] = max($out[$aid][$cid] ?? 0, (int) $c['anio']);
       }
     }
