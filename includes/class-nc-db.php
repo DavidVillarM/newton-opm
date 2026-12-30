@@ -7,7 +7,7 @@ class NC_DB {
    * Versión del esquema (no del plugin). Incrementar cuando se agreguen tablas/columnas.
    */
   public static function schema_version(): string {
-    return '1.0.8';
+    return '1.0.10';
   }
 
   /** Nombre resuelto de la tabla de grupos (conducta_grupos, o legado conducta_aulas). */
@@ -62,6 +62,12 @@ class NC_DB {
       self::$table_grupos_name = $new;
     }
     return self::$table_grupos_name;
+  }
+
+  /** Tabla que une cada grupo con sus carreras. */
+  public static function table_grupo_carreras(): string {
+    global $wpdb;
+    return $wpdb->prefix . 'conducta_grupo_carreras';
   }
 
   /**
@@ -149,6 +155,17 @@ class NC_DB {
     ) $charset;";
     dbDelta($sql);
     self::ensure_aulas_subgrupos_column();
+
+    // 4a) Carreras de cada grupo (varias). conducta_grupos.carrera_id queda como la primera de ellas.
+    $t_gc = self::table_grupo_carreras();
+    $sql = "CREATE TABLE $t_gc (
+      grupo_id BIGINT UNSIGNED NOT NULL,
+      carrera_id BIGINT UNSIGNED NOT NULL,
+      PRIMARY KEY  (grupo_id,carrera_id),
+      KEY carrera_id (carrera_id)
+    ) $charset;";
+    dbDelta($sql);
+    $wpdb->query("INSERT IGNORE INTO $t_gc (grupo_id, carrera_id) SELECT id, carrera_id FROM $t_aul WHERE carrera_id > 0");
 
     // 4b) Configuración de subgrupos por curso o por carrera (para uso dinámico en asistencias)
     $t_sg = $wpdb->prefix . 'conducta_subgrupos_config';
