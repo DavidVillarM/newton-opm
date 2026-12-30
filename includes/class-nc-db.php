@@ -25,6 +25,7 @@ class NC_DB {
 
     $stored = get_option('nc_schema_version', '0.0.0');
     if (version_compare($stored, self::schema_version(), '>=')) {
+      self::ensure_cursos_nombre_completo_column();
       return;
     }
     self::ensure_schema_updates();
@@ -120,10 +121,11 @@ class NC_DB {
     ) $charset;";
     dbDelta($sql);
 
-    // 3) Cursos
+    // 3) Cursos (`nombre` es la sigla)
     $sql = "CREATE TABLE $t_cur (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
       nombre VARCHAR(191) NOT NULL,
+      nombre_completo VARCHAR(255) NULL,
       facultad_id BIGINT UNSIGNED NULL,
       carrera_id BIGINT UNSIGNED NULL,
       activo TINYINT(1) NOT NULL DEFAULT 1,
@@ -135,6 +137,7 @@ class NC_DB {
     ) $charset;";
     dbDelta($sql);
     self::ensure_cursos_activo_column();
+    self::ensure_cursos_nombre_completo_column();
 
     // 4) Grupos (antes conducta_aulas; subgrupos: ej. "1,2,3" o "A,B,C")
     $sql = "CREATE TABLE $t_aul (
@@ -489,6 +492,21 @@ class NC_DB {
     $t_cur = $wpdb->prefix . 'conducta_cursos';
     if (self::table_has_column($t_cur, 'activo')) return;
     $wpdb->query("ALTER TABLE `$t_cur` ADD COLUMN activo TINYINT(1) NOT NULL DEFAULT 1 AFTER carrera_id");
+  }
+
+  /**
+   * Añade nombre_completo a conducta_cursos si no existe; si ya existe, conserva sus datos.
+   * Usa su propia opción para no depender del número de esquema instalado en el sitio.
+   */
+  private static function ensure_cursos_nombre_completo_column() {
+    global $wpdb;
+    if (get_option('nc_cursos_nombre_completo_ok')) return;
+    $t_cur = $wpdb->prefix . 'conducta_cursos';
+    if (!self::table_has_column($t_cur, 'nombre_completo')
+      && $wpdb->query("ALTER TABLE `$t_cur` ADD COLUMN nombre_completo VARCHAR(255) NULL AFTER nombre") === false) {
+      return;
+    }
+    update_option('nc_cursos_nombre_completo_ok', '1');
   }
 
   /**

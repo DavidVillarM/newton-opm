@@ -42,8 +42,31 @@
       const msg = (data && data.message) ? data.message : (typeof data === 'string' ? data : res.statusText);
       throw new Error(msg);
     }
+    if (method === 'GET' && /^\/cursos(\?|$)/.test(path) && Array.isArray(data)) {
+      data.forEach(c => nombresCurso.set(String(c.id), { sigla: String(c.nombre || '').trim(), completo: c.nombre_completo || '' }));
+    }
     return data;
   }
+
+  // Nombre completo al pasar el mouse por un curso, en cualquier desplegable (lista común o con casillas).
+  // Reconoce el curso por id y sigla juntos, así no toca desplegables de otras cosas.
+  const nombresCurso = new Map();
+  function ponerNombreCurso(elem, id, texto) {
+    const c = nombresCurso.get(String(id));
+    if (c && c.sigla && texto.trim().replace(/ \(inactivo\)$/, '') === c.sigla) elem.title = c.completo;
+  }
+  document.addEventListener('mouseover', (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const sel = t.closest('select');
+    if (sel) {
+      for (const o of sel.options) ponerNombreCurso(o, o.value, o.textContent);
+      return;
+    }
+    const fila = t.closest('.nc-multi-check-panel label');
+    const casilla = fila && fila.querySelector('.nc-multi-check-item');
+    if (casilla) ponerNombreCurso(fila, casilla.value, fila.textContent);
+  });
 
   /**
    * Evita doble envío: deshabilita el botón mientras se ejecuta la acción asíncrona.
@@ -603,7 +626,7 @@
   // Escape values intended for HTML attributes (src/href/value).
   // A previous build referenced `escapeAttr` but it was missing, causing runtime errors.
   function escapeAttr(s) {
-    return escapeHtml(s).replaceAll('`', '&#096;');
+    return escapeHtml(s).replaceAll('"', '&quot;').replaceAll('`', '&#096;');
   }
 
   // Normaliza URLs de imagen (acepta absoluta, //, o relativa /...)
@@ -1899,11 +1922,11 @@
     return carrerasByFac[fid];
   }
 
-  function cursosOptions(includeAll = false, selected = '') {
+  function cursosOptions(includeAll = false, selected = '', lista = cursos) {
     const opts = [];
     if (includeAll) opts.push(`<option value="">Todos</option>`);
     if (!includeAll) opts.push(`<option value="">(Sin curso)</option>`);
-    for (const c of cursos) {
+    for (const c of lista) {
       const sel = String(c.id) === String(selected) ? 'selected' : '';
       opts.push(`<option value="${c.id}" ${sel}>${escapeHtml(c.nombre)}</option>`);
     }
@@ -6333,8 +6356,12 @@
       <h3 style="margin:0 0 10px">Cursos (crear / editar / eliminar)</h3>
       <div class="nc-row">
         <div class="nc-field">
-          <label>Nuevo curso</label>
-          <input id="curso_new" placeholder="Ej: Curso de Medicina" />
+          <label>Sigla del nuevo curso</label>
+          <input id="curso_new" placeholder="Ej: CAPS" />
+        </div>
+        <div class="nc-field">
+          <label>Nombre completo (opcional)</label>
+          <input id="curso_new_completo" maxlength="255" />
         </div>
         <button class="nc-btn" id="curso_add">Agregar</button>
         <button class="nc-btn secondary" id="curso_reload">Recargar</button>
@@ -6348,7 +6375,7 @@
       </div>
       <div style="overflow:auto;margin-top:10px">
         <table>
-          <thead><tr><th>ID</th><th>Nombre</th><th>Activo</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>ID</th><th>Sigla</th><th>Nombre completo</th><th>Activo</th><th>Acciones</th></tr></thead>
           <tbody id="curso_tbody"></tbody>
         </table>
       </div>
@@ -6358,14 +6385,24 @@
     view.appendChild(list);
 
     let cursosCrudList = [];
-    async function loadCursosCrud() {
+    // guardadoId: fila recién guardada; en las demás se conserva lo escrito sin guardar.
+    async function loadCursosCrud(guardadoId = null) {
       try {
         const res = await api('/cursos?activo=all');
         cursosCrudList = Array.isArray(res) ? res : (res && res.items ? res.items : []);
       } catch (_) {
         cursosCrudList = [];
       }
+      const pendientes = [];
+      document.querySelectorAll('#curso_tbody input[data-k]').forEach(inp => {
+        const id = inp.closest('tr').dataset.id;
+        if (id !== String(guardadoId) && inp.value !== inp.defaultValue) pendientes.push([id, inp.dataset.k, inp.value]);
+      });
       paint();
+      pendientes.forEach(([id, k, valor]) => {
+        const inp = document.querySelector(`#curso_tbody tr[data-id="${id}"] input[data-k="${k}"]`);
+        if (inp) inp.value = valor;
+      });
     }
 
     (function () {
@@ -6388,7 +6425,7 @@
       document.getElementById('curso_count').textContent = String(cursosCrudList.length);
 
       if (!cursosCrudList.length) {
-        tbody.innerHTML = `<tr><td colspan="4" style="color:#666">No hay cursos.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="color:#666">No hay cursos.</td></tr>`;
         return;
       }
 
@@ -6398,7 +6435,10 @@
         <tr data-id="${c.id}" data-activo="${activo ? '1' : '0'}">
           <td>${c.id}</td>
           <td>
-            <input class="nc-input-sm" value="${escapeHtml(c.nombre)}" data-k="nombre" />
+            <input class="nc-input-sm" value="${escapeAttr(c.nombre)}" data-k="nombre" aria-label="Sigla" />
+          </td>
+          <td>
+            <input class="nc-input-sm" value="${escapeAttr(c.nombre_completo || '')}" data-k="nombre_completo" maxlength="255" aria-label="Nombre completo" style="width:100%;min-width:260px" />
           </td>
           <td>
             <label class="nc-toggle-switch" title="${activo ? 'Desactivar curso' : 'Activar curso'}" style="position:relative;display:inline-block;width:44px;height:24px;cursor:pointer;vertical-align:middle">
@@ -6471,12 +6511,14 @@
 
     async function addCurso() {
       const nombre = document.getElementById('curso_new').value.trim();
-      if (!nombre) return toast('Escribí un nombre de curso.', 'err');
+      const nombre_completo = document.getElementById('curso_new_completo').value.trim();
+      if (!nombre) return toast('Escribí la sigla del curso.', 'err');
 
       setLoading(true);
       try {
-        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre }) });
+        await api('/cursos', { method: 'POST', body: JSON.stringify({ nombre, nombre_completo }) });
         document.getElementById('curso_new').value = '';
+        document.getElementById('curso_new_completo').value = '';
         baseLoaded = false;
         await loadBase(true);
         await loadCursosCrud();
@@ -6492,15 +6534,16 @@
       const tr = e.target.closest('tr');
       const id = tr.dataset.id;
       const nombre = tr.querySelector('input[data-k="nombre"]').value.trim();
-      if (!nombre) return toast('Nombre inválido.', 'err');
+      const nombre_completo = tr.querySelector('input[data-k="nombre_completo"]').value.trim();
+      if (!nombre) return toast('La sigla no puede quedar vacía.', 'err');
       const activo = tr.dataset.activo === '1' ? 1 : 0;
 
       setLoading(true);
       try {
-        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, activo }) });
+        await api(`/cursos/${id}`, { method: 'PUT', body: JSON.stringify({ nombre, nombre_completo, activo }) });
         baseLoaded = false;
         await loadBase(true);
-        await loadCursosCrud();
+        await loadCursosCrud(id);
         toast('Curso actualizado.');
       } catch (err) {
         toast('ERROR: ' + err.message, 'err');
@@ -6543,7 +6586,7 @@
         </div>
         <div class="nc-field">
           <label>Curso</label>
-          <select id="aula_new_curso">${cursosOptions(false)}</select>
+          <select id="aula_new_curso"></select>
         </div>
         <div class="nc-field">
           <label>Facultad</label>
@@ -6584,6 +6627,22 @@
 
     const carrerasNuevo = montarCarreras(document.getElementById('aula_new_car'), document.getElementById('aula_new_fac'), 'Carrera');
     let carrerasFila = {}; // id de grupo -> lista de carreras de su fila
+    let cursosTodos = null; // activos e inactivos: un grupo se puede vincular a cualquiera
+
+    /** Carga todos los cursos. Si falla devuelve false y no se muestran filas, para no guardar un grupo sin su curso. */
+    async function cargarCursosTodos() {
+      if (cursosTodos) return true;
+      try {
+        const rows = await api('/cursos?activo=all');
+        if (!Array.isArray(rows)) throw new Error('respuesta inválida');
+        cursosTodos = rows;
+      } catch (e) {
+        return false;
+      }
+      const sel = document.getElementById('aula_new_curso');
+      if (sel) sel.innerHTML = cursosOptions(false, sel.value, cursosTodos);
+      return true;
+    }
 
     /** Lista de carreras con varias opciones; muestra solo las de la facultad elegida en facSel. */
     function montarCarreras(hueco, facSel, label) {
@@ -6633,19 +6692,27 @@
       if (addBtn) addBtn.onclick = withButtonLock(addBtn, addAula, { loadingText: 'Creando...' });
       if (reloadBtn) reloadBtn.onclick = withButtonLock(reloadBtn, async () => {
         baseLoaded = false;
+        cursosTodos = null;
         await loadBase(true);
-        paint();
-        toast('Aulas recargadas.');
+        await paint();
+        if (cursosTodos) toast('Aulas recargadas.');
       }, { loadingText: 'Recargando...' });
     })();
 
     paint();
 
     async function paint() {
+      const cursosOk = await cargarCursosTodos();
       const tbody = document.getElementById('aula_tbody');
+      if (!tbody) return;
       Object.values(carrerasFila).forEach(c => c.destruir());
       carrerasFila = {};
       document.getElementById('aula_count').textContent = String(aulas.length);
+
+      if (!cursosOk) {
+        tbody.innerHTML = `<tr><td colspan="7" style="color:#b00020">No se pudieron cargar los cursos. Presioná Recargar para ver los grupos.</td></tr>`;
+        return;
+      }
 
       if (!aulas.length) {
         tbody.innerHTML = `<tr><td colspan="7" style="color:#666">No hay aulas.</td></tr>`;
@@ -6661,7 +6728,7 @@
           <td>${a.id}</td>
           <td><input class="nc-input-sm" value="${escapeHtml(a.nombre)}" data-k="nombre" /></td>
           <td>
-            <select data-k="curso_id">${cursosOptions(false, a.curso_id || '')}</select>
+            <select data-k="curso_id">${cursosOptions(false, a.curso_id || '', cursosTodos)}</select>
           </td>
           <td>
             <select data-k="facultad_id">${facultadesOptions(false, a.facultad_id || '')}</select>
@@ -6697,6 +6764,7 @@
     async function addAula() {
       const nombre = document.getElementById('aula_new_nombre').value.trim();
       if (!nombre) return toast('Escribí un nombre de aula.', 'err');
+      if (!cursosTodos) return toast('No se pudieron cargar los cursos. Presioná Recargar.', 'err');
 
       const payload = {
         nombre,
